@@ -1,0 +1,769 @@
+name: Render Song & Story (Heavy Cinema 3D Studio)
+
+# Ultra-detailed, heavy-director cloud pipeline:
+#   - songs/<slug>/   : audio/beat/drop analysis -> Whisper/LRC lyrics sync ->
+#                       Heavy Director Plan -> Blender 5.0.1 3D Reactor Stage
+#                       -> 20-way 60fps Heavy Kinetic Lyrics + RGB split/flare
+#   - stories/<slug>/ : Edge-TTS + Cinema Drone/Whoosh SFX + WordBoundary ->
+#                       Heavy Director Camera Plan -> 20-way Blender 3D Diorama
+#                       -> Word Captions + Letterbox/Grade + 3D Subscribe Outro
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: false
+        default: "auto"
+        type: string
+      project:
+        required: true
+        type: string
+      samples:
+        required: false
+        default: "8"
+        type: string
+      fps:
+        required: false
+        default: ""
+        type: string
+      max_sec:
+        required: false
+        default: ""
+        type: string
+      director_style:
+        required: false
+        default: "auto"
+        type: string
+      fps_boost:
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Mode (auto detects songs/ vs stories/)"
+        required: true
+        default: "auto"
+        type: choice
+        options: ["auto", "song", "story"]
+      project:
+        description: "Project folder slug inside songs/ or stories/"
+        required: true
+        type: string
+      samples:
+        description: "EEVEE samples (8 ultra-fast & crisp, 12/16 higher)"
+        required: true
+        default: "8"
+        type: choice
+        options: ["8", "12", "16", "24"]
+      fps:
+        description: "FPS override (empty = config default: 60 for Song, 30 for Story)"
+        required: false
+        default: ""
+        type: string
+      max_sec:
+        description: "Max seconds for Song mode (60 = 1-min Short, 0 = full song)"
+        required: false
+        default: ""
+        type: string
+      director_style:
+        description: "Heavy Cinematic Director style"
+        required: true
+        default: "auto"
+        type: choice
+        options: ["auto", "aggressive", "epic_cinema", "chill_aesthetic"]
+      fps_boost:
+        description: "Optional 60fps motion interpolation for Story mode"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches: [main]
+    paths:
+      - "songs/**"
+      - "stories/**"
+
+permissions:
+  contents: read
+
+env:
+  BLENDER_VERSION: "5.0.1"
+  BLENDER_DIR: /opt/blender
+  BLENDER_TARBALL: blender-5.0.1-linux-x64.tar.xz
+  BLENDER_URL: https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz
+  NTFY_TOPIC: ${{ vars.NTFY_TOPIC || 'hybrid3d-jackbhai-r7k2' }}
+
+jobs:
+  # ==================================================================== PREP
+  prep:
+    name: Prep (Director, Audio, Sync, Previews)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      mode: ${{ steps.resolve.outputs.mode }}
+      project: ${{ steps.resolve.outputs.project }}
+      project_dir: ${{ steps.resolve.outputs.project_dir }}
+      name: ${{ steps.resolve.outputs.name }}
+      samples: ${{ steps.resolve.outputs.samples }}
+      fps: ${{ steps.resolve.outputs.fps }}
+      max_sec: ${{ steps.resolve.outputs.max_sec }}
+      director_style: ${{ steps.resolve.outputs.director_style }}
+      fps_boost: ${{ steps.resolve.outputs.fps_boost }}
+      aspect: ${{ steps.resolve.outputs.aspect }}
+      theme: ${{ steps.resolve.outputs.theme }}
+      title: ${{ steps.resolve.outputs.title }}
+      artist: ${{ steps.resolve.outputs.artist }}
+      captions: ${{ steps.resolve.outputs.captions }}
+      include_outro: ${{ steps.resolve.outputs.include_outro }}
+      full_3d: ${{ steps.resolve.outputs.full_3d }}
+      bg_frames: ${{ steps.resolve.outputs.bg_frames }}
+      total_frames: ${{ steps.prep_work.outputs.total_frames }}
+      bg_chunks: ${{ steps.prep_work.outputs.bg_chunks }}
+      lyric_chunks: ${{ steps.prep_work.outputs.lyric_chunks }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Resolve project & director config
+        id: resolve
+        env:
+          INPUT_MODE: ${{ inputs.mode || 'auto' }}
+          INPUT_PROJECT: ${{ inputs.project || '' }}
+          INPUT_SAMPLES: ${{ inputs.samples || '' }}
+          INPUT_FPS: ${{ inputs.fps || '' }}
+          INPUT_MAX_SEC: ${{ inputs.max_sec || '' }}
+          INPUT_STYLE: ${{ inputs.director_style || 'auto' }}
+          INPUT_BOOST: ${{ inputs.fps_boost || 'false' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          mode = os.environ["INPUT_MODE"]
+          slug = os.environ["INPUT_PROJECT"].strip()
+
+          if not slug:
+              diff = subprocess.run(
+                  ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"],
+                  capture_output=True, text=True,
+              ).stdout.splitlines()
+              for line in diff:
+                  parts = line.strip().split("/")
+                  if len(parts) >= 3 and parts[0] in ("songs", "stories"):
+                      slug = parts[1]
+                      if mode == "auto":
+                          mode = "song" if parts[0] == "songs" else "story"
+                      break
+
+          folder_map = {"song": "songs", "story": "stories"}
+          project_dir = ""
+          if mode != "auto" and slug:
+              cand = f"{folder_map[mode]}/{slug}"
+              if os.path.isdir(cand):
+                  project_dir = cand
+          if not project_dir and slug:
+              for m, folder in (("song", "songs"), ("story", "stories")):
+                  cand = f"{folder}/{slug}"
+                  if os.path.isdir(cand):
+                      project_dir = cand
+                      mode = m
+                      break
+
+          if not project_dir or not os.path.exists(f"{project_dir}/config.json"):
+              raise RuntimeError(f"Song/Story project '{slug}' not found under songs/ or stories/")
+
+          cfg = json.load(open(f"{project_dir}/config.json", encoding="utf-8"))
+          mode = cfg.get("mode", mode)
+          name = cfg.get("name", slug)
+          aspect = cfg.get("aspect", "9:16")
+          theme = cfg.get("theme", "neon_cyber" if mode == "song" else "cosmos")
+          default_fps = "60" if mode == "song" else "30"
+          fps = str(os.environ["INPUT_FPS"] or cfg.get("fps") or default_fps)
+          samples = str(os.environ["INPUT_SAMPLES"] or cfg.get("samples") or "8")
+          max_sec = str(os.environ["INPUT_MAX_SEC"] or cfg.get("max_sec") or ("60" if mode == "song" else "0"))
+          dstyle = os.environ["INPUT_STYLE"]
+          if dstyle == "auto":
+              dstyle = cfg.get("director_style", "auto")
+          fps_boost = "true" if (str(os.environ["INPUT_BOOST"]).lower() == "true" and fps == "30") else "false"
+          title = cfg.get("title", "")
+          artist = cfg.get("artist", "")
+          captions = "true" if cfg.get("captions", mode == "story") else "false"
+          include_outro = "true" if (cfg.get("include_outro", mode == "story") and aspect == "9:16") else "false"
+          full_3d = "true" if cfg.get("full_3d", False) else "false"
+          bg_frames = str(cfg.get("loop_frames", 180))
+
+          print(f"Resolved: mode={mode} dir={project_dir} samples={samples} fps={fps} max_sec={max_sec} style={dstyle}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for k, v in (
+                  ("mode", mode), ("project", slug), ("project_dir", project_dir),
+                  ("name", name), ("samples", samples), ("fps", fps), ("max_sec", max_sec),
+                  ("director_style", dstyle), ("fps_boost", fps_boost),
+                  ("aspect", aspect), ("theme", theme), ("title", title), ("artist", artist),
+                  ("captions", captions), ("include_outro", include_outro),
+                  ("full_3d", full_3d), ("bg_frames", bg_frames),
+              ):
+                  fh.write(f"{k}={v}\n")
+          PY
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg \
+            libraqm0 libharfbuzz0b libfribidi0 fonts-noto-core fonts-dejavu-core
+
+      - name: Cache Blender 5.0.1
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Install Blender 5.0.1
+        run: |
+          mkdir -p ~/blender-cache
+          if [ ! -f ~/blender-cache/$BLENDER_TARBALL ]; then
+            for url in "$BLENDER_URL" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://mirror.clarkson.edu/blender/release/Blender5.0/$BLENDER_TARBALL"; do
+              if curl -fL --retry 2 -o ~/blender-cache/$BLENDER_TARBALL "$url"; then break; fi
+            done
+            test -s ~/blender-cache/$BLENDER_TARBALL
+          fi
+          sudo mkdir -p "$BLENDER_DIR"
+          sudo tar -xJf ~/blender-cache/$BLENDER_TARBALL -C "$BLENDER_DIR" --strip-components=1
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy soundfile edge-tts scipy pillow
+          if [ "${{ steps.resolve.outputs.mode }}" = "song" ]; then
+            pip install faster-whisper
+          fi
+
+      - name: Prepare audio, director plan, previews, scene.blend & chunks
+        id: prep_work
+        env:
+          MODE: ${{ steps.resolve.outputs.mode }}
+          PROJECT_DIR: ${{ steps.resolve.outputs.project_dir }}
+          PROJECT: ${{ steps.resolve.outputs.project }}
+          NAME: ${{ steps.resolve.outputs.name }}
+          SAMPLES: ${{ steps.resolve.outputs.samples }}
+          FPS: ${{ steps.resolve.outputs.fps }}
+          MAX_SEC: ${{ steps.resolve.outputs.max_sec }}
+          DSTYLE: ${{ steps.resolve.outputs.director_style }}
+          ASPECT: ${{ steps.resolve.outputs.aspect }}
+          THEME: ${{ steps.resolve.outputs.theme }}
+          FULL_3D: ${{ steps.resolve.outputs.full_3d }}
+          BG_FRAMES: ${{ steps.resolve.outputs.bg_frames }}
+        run: |
+          mkdir -p "build/$PROJECT/audio" "build/$PROJECT/frames_main"
+
+          if [ "$MODE" = "song" ]; then
+            AUDIO_FILE=$(jq -r '.audio' "$PROJECT_DIR/config.json")
+            LYRICS_FILE=$(jq -r '.lyrics // ""' "$PROJECT_DIR/config.json")
+            LANG_CODE=$(jq -r '.lang_code // "auto"' "$PROJECT_DIR/config.json")
+
+            python scripts/analyze_song.py \
+              --audio "$PROJECT_DIR/$AUDIO_FILE" \
+              --out-dir "build/$PROJECT/audio" \
+              --fps "$FPS" --max-sec "$MAX_SEC"
+
+            LYR_ARG=""
+            if [ -n "$LYRICS_FILE" ] && [ -f "$PROJECT_DIR/$LYRICS_FILE" ]; then
+              LYR_ARG="--lyrics $PROJECT_DIR/$LYRICS_FILE"
+            fi
+            python scripts/sync_lyrics.py \
+              --audio "build/$PROJECT/audio/audio_16k.wav" \
+              --envelope "build/$PROJECT/audio/audio_envelope.json" \
+              --out "build/$PROJECT/audio/lyrics_synced.json" \
+              --lang "$LANG_CODE" $LYR_ARG
+
+            python scripts/director_plan.py \
+              --mode song --style "$DSTYLE" --theme "$THEME" \
+              --envelope "build/$PROJECT/audio/audio_envelope.json" \
+              --lyrics "build/$PROJECT/audio/lyrics_synced.json" \
+              --out "build/$PROJECT/audio/director_plan.json"
+
+            EXTRA=""
+            if [ "$FULL_3D" = "true" ]; then
+              EXTRA="--envelope build/$PROJECT/audio/audio_envelope.json"
+            else
+              EXTRA="--loop-frames $BG_FRAMES"
+            fi
+            xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+              --python scripts/render_song_3d_bg.py -- \
+              --out "build/$PROJECT/frames_main" \
+              --theme "$THEME" --aspect "$ASPECT" --fps "$FPS" \
+              --samples "$SAMPLES" $EXTRA --preview-only
+
+            xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+              --python scripts/render_song_3d_bg.py -- \
+              --out "build/$PROJECT/frames_main" \
+              --theme "$THEME" --aspect "$ASPECT" --fps "$FPS" \
+              --samples "$SAMPLES" $EXTRA --export-blend "build/$PROJECT/scene.blend"
+
+            python scripts/render_kinetic_lyrics.py \
+              --mode lyrics --theme "$THEME" --aspect "$ASPECT" \
+              --bg-frames "build/$PROJECT/frames_main/previews" \
+              --envelope "build/$PROJECT/audio/audio_envelope.json" \
+              --director "build/$PROJECT/audio/director_plan.json" \
+              --lyrics "build/$PROJECT/audio/lyrics_synced.json" \
+              --title "${{ steps.resolve.outputs.title }}" \
+              --artist "${{ steps.resolve.outputs.artist }}" \
+              --fps "$FPS" --frame-start 30 --frame-end 30 \
+              --out-dir "build/$PROJECT/frames_main/previews_lyrics"
+          else
+            python scripts/generate_story_tts.py \
+              --config "$PROJECT_DIR/config.json" \
+              --out-dir "build/$PROJECT/audio" --fps "$FPS"
+
+            python scripts/director_plan.py \
+              --mode story --style "$DSTYLE" --theme "$THEME" \
+              --config "$PROJECT_DIR/config.json" \
+              --beats "build/$PROJECT/audio/edge_beats.json" \
+              --meta "build/$PROJECT/audio/${NAME}_beats.json" \
+              --out "build/$PROJECT/audio/director_plan.json"
+
+            xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+              --python scripts/render_story_scene.py -- \
+              --config "$PROJECT_DIR/config.json" \
+              --beats "build/$PROJECT/audio/edge_beats.json" \
+              --meta "build/$PROJECT/audio/${NAME}_beats.json" \
+              --director "build/$PROJECT/audio/director_plan.json" \
+              --project-dir "$PROJECT_DIR" \
+              --out "build/$PROJECT/frames_main" \
+              --samples "$SAMPLES" --preview-only
+
+            xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+              --python scripts/render_story_scene.py -- \
+              --config "$PROJECT_DIR/config.json" \
+              --beats "build/$PROJECT/audio/edge_beats.json" \
+              --meta "build/$PROJECT/audio/${NAME}_beats.json" \
+              --director "build/$PROJECT/audio/director_plan.json" \
+              --project-dir "$PROJECT_DIR" \
+              --out "build/$PROJECT/frames_main" \
+              --samples "$SAMPLES" --export-blend "build/$PROJECT/scene.blend"
+          fi
+
+          python3 - <<'PY'
+          import json, math, os
+
+          mode = os.environ["MODE"]
+          project = os.environ["PROJECT"]
+          name = os.environ["NAME"]
+          full_3d = os.environ["FULL_3D"] == "true"
+          loop_frames = int(os.environ["BG_FRAMES"])
+
+          def make_chunks(total, max_jobs=20):
+              n = min(max_jobs, max(1, total))
+              per = math.ceil(total / n)
+              out, s = [], 1
+              while s <= total:
+                  e = min(total, s + per - 1)
+                  out.append({"start": s, "end": e})
+                  s = e + 1
+              return out
+
+          if mode == "song":
+              env = json.load(open(f"build/{project}/audio/audio_envelope.json"))
+              total = int(env["total_frames"])
+              bg_total = total if full_3d else min(total, loop_frames)
+              bg_chunks = make_chunks(bg_total, 20)
+              lyric_chunks = make_chunks(total, 20)
+          else:
+              meta = json.load(open(f"build/{project}/audio/{name}_beats.json"))
+              total = int(meta["main_frames"])
+              bg_chunks = make_chunks(total, 20)
+              lyric_chunks = []
+
+          print(f"total_frames={total} | bg_chunks={len(bg_chunks)} | lyric_chunks={len(lyric_chunks)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"total_frames={total}\n")
+              fh.write(f"bg_chunks={json.dumps(bg_chunks)}\n")
+              fh.write(f"lyric_chunks={json.dumps(lyric_chunks)}\n")
+          PY
+
+      - name: Upload prep artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prep-${{ steps.resolve.outputs.project }}
+          path: |
+            build/${{ steps.resolve.outputs.project }}/audio
+            build/${{ steps.resolve.outputs.project }}/frames_main/previews
+            build/${{ steps.resolve.outputs.project }}/frames_main/previews_lyrics
+            build/${{ steps.resolve.outputs.project }}/scene.blend
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
+
+      - name: Notify progress — prep done (ntfy)
+        if: always()
+        run: |
+          curl -s -H "Title: Studio (${{ steps.resolve.outputs.mode }}): prep done" \
+            -d "Project ${{ steps.resolve.outputs.project }} — Director plan & previews ready." \
+            "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+
+  # ============================================================ RENDER-CHUNK
+  # Single clean -t 4 Blender process per runner across 20 parallel runners
+  render-chunk:
+    name: Blender 3D ${{ matrix.start }}-${{ matrix.end }}
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJson(needs.prep.outputs.bg_chunks) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg
+
+      - name: Cache Blender 5.0.1
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Install Blender 5.0.1
+        run: |
+          mkdir -p ~/blender-cache
+          if [ ! -f ~/blender-cache/$BLENDER_TARBALL ]; then
+            for url in "$BLENDER_URL" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://mirror.clarkson.edu/blender/release/Blender5.0/$BLENDER_TARBALL"; do
+              if curl -fL --retry 2 -o ~/blender-cache/$BLENDER_TARBALL "$url"; then break; fi
+            done
+            test -s ~/blender-cache/$BLENDER_TARBALL
+          fi
+          sudo mkdir -p "$BLENDER_DIR"
+          sudo tar -xJf ~/blender-cache/$BLENDER_TARBALL -C "$BLENDER_DIR" --strip-components=1
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Download prep artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prep-${{ needs.prep.outputs.project }}
+          path: build/${{ needs.prep.outputs.project }}
+
+      - name: Render 3D chunk (full 4 threads)
+        env:
+          PROJECT: ${{ needs.prep.outputs.project }}
+        run: |
+          mkdir -p "build/$PROJECT/frames_main"
+          xvfb-run --auto-servernum blender -b "build/$PROJECT/scene.blend" \
+            -t 4 -o "build/$PROJECT/frames_main/frame_####" \
+            -s "${{ matrix.start }}" -e "${{ matrix.end }}" -a
+
+      - name: Upload chunk frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-chunk-${{ matrix.start }}-${{ matrix.end }}
+          path: build/${{ needs.prep.outputs.project }}/frames_main/frame_*.png
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+  # =================================================================== OUTRO
+  outro:
+    name: Outro (3D subscribe, parallel)
+    needs: prep
+    if: ${{ needs.prep.outputs.include_outro == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg
+
+      - name: Cache Blender 5.0.1
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Install Blender 5.0.1
+        run: |
+          mkdir -p ~/blender-cache
+          if [ ! -f ~/blender-cache/$BLENDER_TARBALL ]; then
+            for url in "$BLENDER_URL" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://mirror.clarkson.edu/blender/release/Blender5.0/$BLENDER_TARBALL"; do
+              if curl -fL --retry 2 -o ~/blender-cache/$BLENDER_TARBALL "$url"; then break; fi
+            done
+            test -s ~/blender-cache/$BLENDER_TARBALL
+          fi
+          sudo mkdir -p "$BLENDER_DIR"
+          sudo tar -xJf ~/blender-cache/$BLENDER_TARBALL -C "$BLENDER_DIR" --strip-components=1
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Render 3D subscribe outro
+        env:
+          PROJECT: ${{ needs.prep.outputs.project }}
+          PROJECT_DIR: ${{ needs.prep.outputs.project_dir }}
+          SAMPLES: ${{ needs.prep.outputs.samples }}
+        run: |
+          BRAND="$(jq -r '.brand.name // "PRANSHU FILMS"' "$PROJECT_DIR/config.json")"
+          TAGLINE="$(jq -r '.brand.tagline // "3D STORIES"' "$PROJECT_DIR/config.json")"
+          CTA="$(jq -r '.brand.cta // "SUBSCRIBE NOW"' "$PROJECT_DIR/config.json")"
+          DONE="$(jq -r '.brand.done_label // "SUBSCRIBED"' "$PROJECT_DIR/config.json")"
+          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+            --python scripts/render_subscribe_outro.py -- \
+            --out-dir "build/$PROJECT/frames_outro" \
+            --brand "$BRAND" --tagline "$TAGLINE" --cta "$CTA" --done-label "$DONE" \
+            --samples "$SAMPLES"
+
+      - name: Upload outro frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: outro-${{ needs.prep.outputs.project }}
+          path: build/${{ needs.prep.outputs.project }}/frames_outro/frames/frame_*.png
+          compression-level: 0
+          retention-days: 7
+
+  # ====================================================== RENDER-SONG-LYRICS
+  render-song-lyrics:
+    name: Heavy Lyrics & Director FX ${{ matrix.start }}-${{ matrix.end }}
+    needs: [prep, render-chunk]
+    if: ${{ needs.prep.outputs.mode == 'song' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJson(needs.prep.outputs.lyric_chunks) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install fonts & imaging libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg libraqm0 libharfbuzz0b libfribidi0 fonts-noto-core fonts-dejavu-core
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python imaging deps
+        run: pip install numpy pillow
+
+      - name: Download prep + 3D stage chunks
+        uses: actions/download-artifact@v4
+        with:
+          name: prep-${{ needs.prep.outputs.project }}
+          path: build/${{ needs.prep.outputs.project }}
+
+      - name: Download 3D stage frames
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          merge-multiple: true
+          path: build/${{ needs.prep.outputs.project }}/frames_main
+
+      - name: Composite heavy kinetic lyrics + director FX chunk
+        env:
+          PROJECT: ${{ needs.prep.outputs.project }}
+        run: |
+          CHUNK_ID=$(printf "%06d_%06d" "${{ matrix.start }}" "${{ matrix.end }}")
+          python scripts/render_kinetic_lyrics.py \
+            --mode lyrics \
+            --theme "${{ needs.prep.outputs.theme }}" \
+            --aspect "${{ needs.prep.outputs.aspect }}" \
+            --bg-frames "build/$PROJECT/frames_main" \
+            --envelope "build/$PROJECT/audio/audio_envelope.json" \
+            --director "build/$PROJECT/audio/director_plan.json" \
+            --lyrics "build/$PROJECT/audio/lyrics_synced.json" \
+            --title "${{ needs.prep.outputs.title }}" \
+            --artist "${{ needs.prep.outputs.artist }}" \
+            --fps "${{ needs.prep.outputs.fps }}" \
+            --frame-start "${{ matrix.start }}" \
+            --frame-end "${{ matrix.end }}" \
+            --out-mp4 "build/$PROJECT/chunk_${CHUNK_ID}.mp4"
+
+      - name: Upload MP4 chunk
+        uses: actions/upload-artifact@v4
+        with:
+          name: song-mp4-${{ matrix.start }}-${{ matrix.end }}
+          path: build/${{ needs.prep.outputs.project }}/chunk_*.mp4
+          compression-level: 0
+          retention-days: 7
+
+  # ================================================================== FINISH
+  finish:
+    name: Finish (captions, mux, upload)
+    needs: [prep, render-chunk, outro, render-song-lyrics]
+    if: ${{ !failure() && !cancelled() && (needs.render-chunk.result == 'success') && (needs.prep.outputs.include_outro != 'true' || needs.outro.result == 'success') && (needs.prep.outputs.mode != 'song' || needs.render-song-lyrics.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg libraqm0 libharfbuzz0b libfribidi0 fonts-noto-core fonts-dejavu-core
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python imaging deps
+        run: pip install numpy pillow
+
+      - name: Download prep artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prep-${{ needs.prep.outputs.project }}
+          path: build/${{ needs.prep.outputs.project }}
+
+      - name: Download story frames & outro (story)
+        if: ${{ needs.prep.outputs.mode == 'story' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          merge-multiple: true
+          path: build/${{ needs.prep.outputs.project }}/frames_main
+
+      - name: Download outro frames (story)
+        if: ${{ needs.prep.outputs.include_outro == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: outro-${{ needs.prep.outputs.project }}
+          path: build/${{ needs.prep.outputs.project }}/frames_outro/frames
+
+      - name: Download song MP4 chunks (song)
+        if: ${{ needs.prep.outputs.mode == 'song' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: song-mp4-*
+          merge-multiple: true
+          path: build/${{ needs.prep.outputs.project }}/chunks
+
+      - name: Assemble Song MP4
+        if: ${{ needs.prep.outputs.mode == 'song' }}
+        env:
+          PROJECT: ${{ needs.prep.outputs.project }}
+          NAME: ${{ needs.prep.outputs.name }}
+        run: |
+          python3 - <<'PY'
+          import glob, os
+          chunks = sorted(glob.glob(f"build/{os.environ['PROJECT']}/chunks/chunk_*.mp4"))
+          assert chunks, "No song MP4 chunks found!"
+          with open(f"build/{os.environ['PROJECT']}/concat.txt", "w") as fh:
+              for c in chunks:
+                  fh.write(f"file '{os.path.abspath(c)}'\n")
+          PY
+          ffmpeg -y -f concat -safe 0 -i "build/$PROJECT/concat.txt" -c copy "build/$PROJECT/video_only.mp4"
+          ffmpeg -y -i "build/$PROJECT/video_only.mp4" -i "build/$PROJECT/audio/audio_48k.wav" \
+            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 256k -ar 48000 \
+            -movflags +faststart -shortest "build/$PROJECT/${NAME}_final.mp4"
+
+      - name: Verify, caption, letterbox & mux Story MP4
+        if: ${{ needs.prep.outputs.mode == 'story' }}
+        env:
+          PROJECT: ${{ needs.prep.outputs.project }}
+          NAME: ${{ needs.prep.outputs.name }}
+          FPS: ${{ needs.prep.outputs.fps }}
+          ASPECT: ${{ needs.prep.outputs.aspect }}
+          THEME: ${{ needs.prep.outputs.theme }}
+          CAPTIONS: ${{ needs.prep.outputs.captions }}
+          INCLUDE_OUTRO: ${{ needs.prep.outputs.include_outro }}
+        run: |
+          MAIN_TOTAL=$(jq -r '.main_frames' "build/$PROJECT/audio/${NAME}_beats.json")
+          MAIN_DIR="build/$PROJECT/frames_main"
+          if [ "$CAPTIONS" = "true" ]; then
+            CAP_THEME="$THEME"
+            if [ "$CAP_THEME" != "neon_cyber" ] && [ "$CAP_THEME" != "gold_cinema" ] && [ "$CAP_THEME" != "blueprint_3d" ] && [ "$CAP_THEME" != "fire_pulse" ]; then
+              CAP_THEME="gold_cinema"
+            fi
+            python scripts/render_kinetic_lyrics.py \
+              --mode captions --theme "$CAP_THEME" --aspect "$ASPECT" \
+              --bg-frames "$MAIN_DIR" \
+              --director "build/$PROJECT/audio/director_plan.json" \
+              --lyrics "build/$PROJECT/audio/edge_beats.json" \
+              --total-frames "$MAIN_TOTAL" --fps "$FPS" \
+              --out-dir "build/$PROJECT/frames_captioned"
+            MAIN_DIR="build/$PROJECT/frames_captioned"
+          fi
+          if [ "$INCLUDE_OUTRO" = "true" ]; then
+            bash scripts/mux_short.sh "$MAIN_DIR" "build/$PROJECT/frames_outro/frames" \
+              "build/$PROJECT/audio/${NAME}_voice_with_outro.wav" \
+              "build/$PROJECT/${NAME}_final.mp4" "$FPS"
+          else
+            ffmpeg -y -framerate "$FPS" -start_number 1 -i "${MAIN_DIR}/frame_%04d.png" \
+              -i "build/$PROJECT/audio/base_voice.wav" \
+              -vf "format=yuv420p" -c:v libx264 -preset medium -crf 17 -r "$FPS" \
+              -c:a aac -b:a 192k -ar 48000 -movflags +faststart -shortest \
+              "build/$PROJECT/${NAME}_final.mp4"
+          fi
+
+      - name: 60fps smooth motion interpolation (Story optional)
+        if: ${{ needs.prep.outputs.fps_boost == 'true' && needs.prep.outputs.mode == 'story' }}
+        env:
+          PROJECT: ${{ needs.prep.outputs.project }}
+          NAME: ${{ needs.prep.outputs.name }}
+        run: |
+          ffmpeg -y -i "build/$PROJECT/${NAME}_final.mp4" \
+            -vf "hqdn3d=1.0:1.0:4:4,minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1" \
+            -c:v libx264 -preset slow -crf 16 -c:a copy \
+            "build/$PROJECT/${NAME}_final_60fps.mp4"
+
+      - name: Upload final video & previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-${{ needs.prep.outputs.project }}
+          path: |
+            build/${{ needs.prep.outputs.project }}/*_final_60fps.mp4
+            build/${{ needs.prep.outputs.project }}/*_final.mp4
+            build/${{ needs.prep.outputs.project }}/frames_main/previews/*.png
+            build/${{ needs.prep.outputs.project }}/frames_main/previews_lyrics/*.png
+            build/${{ needs.prep.outputs.project }}/audio/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Notify — Studio video ready (ntfy)
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            curl -s -H "Title: Studio Video Ready!" -H "Priority: high" \
+              -d "${{ needs.prep.outputs.mode }} '${{ needs.prep.outputs.project }}' ready! Download: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+          else
+            curl -s -H "Title: Studio Run Failed" -H "Priority: high" \
+              -d "${{ needs.prep.outputs.mode }} '${{ needs.prep.outputs.project }}' failed. Check: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+          fi

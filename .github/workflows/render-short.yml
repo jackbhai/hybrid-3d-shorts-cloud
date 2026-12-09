@@ -55,7 +55,10 @@ on:
       - main
     paths:
       - "shorts/**"
-      - "scripts/**"
+      - "scripts/generate_edge_tts.py"
+      - "scripts/synthesize_voice.py"
+      - "scripts/render_subscribe_outro.py"
+      - "scripts/mux_short.sh"
       - ".github/workflows/render-short.yml"
 
 permissions:

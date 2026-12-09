@@ -1,0 +1,87 @@
+name: Batch Queue (Up to 8 Daily Videos)
+
+# Queue 1 to 8 Song & Story projects sequentially. Each project gets ALL 20
+# cloud runners in parallel (~4-10 min per 1-minute video) so zero runner
+# starvation or timeout happens, and sends ntfy alerts as each finishes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: "Comma-separated project slugs (max 8, e.g. song1,story1,song2)"
+        required: true
+        type: string
+      samples:
+        description: "EEVEE samples (8 recommended for daily batches)"
+        required: true
+        default: "8"
+        type: choice
+        options: ["8", "12", "16"]
+      max_sec:
+        description: "Max seconds for Song videos (60 = 1-min Short, 0 = full song)"
+        required: true
+        default: "60"
+        type: string
+      director_style:
+        description: "Heavy Cinematic Director preset"
+        required: true
+        default: "auto"
+        type: choice
+        options: ["auto", "aggressive", "epic_cinema", "chill_aesthetic"]
+
+permissions:
+  contents: read
+
+jobs:
+  plan-batch:
+    name: Validate Batch Queue (max 8)
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.parse.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Parse & verify projects
+        id: parse
+        env:
+          RAW_PROJECTS: ${{ inputs.projects }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          raw = [p.strip() for p in os.environ["RAW_PROJECTS"].split(",") if p.strip()]
+          if not raw:
+              raise RuntimeError("No projects provided.")
+          if len(raw) > 8:
+              raise RuntimeError(f"Max 8 videos per batch allowed, got {len(raw)}: {raw}")
+
+          items = []
+          for slug in raw:
+              if os.path.isfile(f"songs/{slug}/config.json"):
+                  items.append({"project": slug, "mode": "song"})
+              elif os.path.isfile(f"stories/{slug}/config.json"):
+                  items.append({"project": slug, "mode": "story"})
+              else:
+                  raise RuntimeError(f"Project '{slug}' not found under songs/ or stories/")
+
+          print("Batch queue:", items)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"matrix={json.dumps(items)}\n")
+          PY
+
+  render-one:
+    name: Batch Render -> ${{ matrix.project }} (${{ matrix.mode }})
+    needs: plan-batch
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJson(needs.plan-batch.outputs.matrix) }}
+    uses: ./.github/workflows/render-song-story.yml
+    with:
+      mode: ${{ matrix.mode }}
+      project: ${{ matrix.project }}
+      samples: ${{ inputs.samples }}
+      max_sec: ${{ inputs.max_sec }}
+      director_style: ${{ inputs.director_style }}
