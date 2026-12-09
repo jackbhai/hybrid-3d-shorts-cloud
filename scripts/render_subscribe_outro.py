@@ -538,6 +538,19 @@ def build_outro_scene(
             os.environ.get("CI") or os.environ.get("LIBGL_ALWAYS_SOFTWARE"))
     except Exception:
         pass
+    if os.environ.get("CI") or os.environ.get("LIBGL_ALWAYS_SOFTWARE"):
+        for attr, val in (("shadow_cube_size", "1024"), ("shadow_cascade_size", "1024"),
+                          ("shadow_ray_count", 1), ("shadow_step_count", 6),
+                          ("use_shadow_jitter", False)):
+            try:
+                setattr(scene.eevee, attr, val)
+            except Exception:
+                pass
+        try:
+            scene.render.use_motion_blur = False
+            scene.eevee.use_motion_blur = False
+        except Exception:
+            pass
     scene.render.resolution_x = 1080
     scene.render.resolution_y = 1920
     scene.render.resolution_percentage = 100
@@ -972,6 +985,8 @@ def main():
     parser.add_argument("--total-frames", type=int, default=106)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--samples", type=int, default=16)
+    parser.add_argument("--frame-start", type=int, default=None)
+    parser.add_argument("--frame-end", type=int, default=None)
     parser.add_argument("--preview-only", action="store_true")
     args = parser.parse_args(argv)
 
@@ -1004,6 +1019,10 @@ def main():
     else:
         frames_dir = os.path.join(args.out_dir, "frames")
         os.makedirs(frames_dir, exist_ok=True)
+        if args.frame_start is not None:
+            scene.frame_start = max(1, args.frame_start)
+        if args.frame_end is not None:
+            scene.frame_end = min(args.total_frames, args.frame_end)
         scene.render.filepath = os.path.join(frames_dir, "frame_")
         bpy.ops.render.render(animation=True)
         print(f"Rendered outro sequence into: {frames_dir}")

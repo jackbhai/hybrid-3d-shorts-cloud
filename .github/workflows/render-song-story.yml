@@ -485,11 +485,20 @@ jobs:
 
   # =================================================================== OUTRO
   outro:
-    name: Outro (3D subscribe, parallel)
+    name: Outro ${{ matrix.start }}-${{ matrix.end }} (4-way parallel)
     needs: prep
     if: ${{ needs.prep.outputs.include_outro == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { start: 1, end: 27 }
+          - { start: 28, end: 54 }
+          - { start: 55, end: 80 }
+          - { start: 81, end: 106 }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -537,12 +546,13 @@ jobs:
             --python scripts/render_subscribe_outro.py -- \
             --out-dir "build/$PROJECT/frames_outro" \
             --brand "$BRAND" --tagline "$TAGLINE" --cta "$CTA" --done-label "$DONE" \
-            --samples "$SAMPLES"
+            --samples "$SAMPLES" \
+            --frame-start "${{ matrix.start }}" --frame-end "${{ matrix.end }}"
 
       - name: Upload outro frames
         uses: actions/upload-artifact@v4
         with:
-          name: outro-${{ needs.prep.outputs.project }}
+          name: outro-${{ needs.prep.outputs.project }}-${{ matrix.start }}-${{ matrix.end }}
           path: build/${{ needs.prep.outputs.project }}/frames_outro/frames/frame_*.png
           compression-level: 0
           retention-days: 7
@@ -657,11 +667,12 @@ jobs:
           merge-multiple: true
           path: build/${{ needs.prep.outputs.project }}/frames_main
 
-      - name: Download outro frames (story)
+      - name: Download outro frames (story, merged)
         if: ${{ needs.prep.outputs.include_outro == 'true' }}
         uses: actions/download-artifact@v4
         with:
-          name: outro-${{ needs.prep.outputs.project }}
+          pattern: outro-${{ needs.prep.outputs.project }}-*
+          merge-multiple: true
           path: build/${{ needs.prep.outputs.project }}/frames_outro/frames
 
       - name: Download song MP4 chunks (song)
