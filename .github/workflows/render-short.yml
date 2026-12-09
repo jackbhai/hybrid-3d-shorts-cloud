@@ -1,0 +1,187 @@
+name: Render Short (Cloud Blender)
+
+# 100% cloud rendering: Edge-TTS narration -> Blender 5.0.1 cutaway frames ->
+# 3D subscribe outro -> muxed 1080x1920 MP4, all on the GitHub runner.
+# Nothing runs on your phone except tapping "Run workflow" and downloading
+# the finished artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "Project folder name inside shorts/"
+        required: true
+        default: "sample_click_pen"
+        type: string
+      samples:
+        description: "EEVEE render samples (higher = cleaner, slower)"
+        required: true
+        default: "12"
+        type: choice
+        options:
+          - "8"
+          - "12"
+          - "16"
+  push:
+    branches:
+      - main
+    paths:
+      - "shorts/**"
+      - "scripts/**"
+      - ".github/workflows/render-short.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render ${{ inputs.project || 'sample_click_pen' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    env:
+      # Manual runs use the chosen project; push runs always use the sample.
+      PROJECT: ${{ inputs.project || 'sample_click_pen' }}
+      SAMPLES: ${{ inputs.samples || '12' }}
+      BLENDER_VERSION: "5.0.1"
+      BLENDER_DIR: /opt/blender
+      BLENDER_TARBALL: blender-5.0.1-linux-x64.tar.xz
+      BLENDER_URL: https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg
+
+      - name: Cache Blender tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Download and install Blender 5.0.1
+        run: |
+          mkdir -p ~/blender-cache
+          if [ ! -f ~/blender-cache/$BLENDER_TARBALL ]; then
+            echo "Downloading Blender $BLENDER_VERSION ..."
+            # Official host first, then public mirrors (same official tarball)
+            for url in "$BLENDER_URL" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://mirror.clarkson.edu/blender/release/Blender5.0/$BLENDER_TARBALL"; do
+              echo "Trying $url"
+              if curl -fL --retry 2 -o ~/blender-cache/$BLENDER_TARBALL "$url"; then break; fi
+            done
+            test -s ~/blender-cache/$BLENDER_TARBALL
+          else
+            echo "Using cached Blender tarball."
+          fi
+          sudo mkdir -p "$BLENDER_DIR"
+          sudo tar -xJf ~/blender-cache/$BLENDER_TARBALL -C "$BLENDER_DIR" --strip-components=1
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Verify Blender
+        run: blender --version
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy soundfile edge-tts
+
+      - name: Resolve project paths
+        id: paths
+        run: |
+          NAME="$(jq -r '.name' "shorts/$PROJECT/config.json")"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "build_dir=build/$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Project: $PROJECT (name: $NAME, samples: $SAMPLES)"
+
+      - name: Generate narration with Edge TTS (exact beat timings)
+        run: |
+          python scripts/generate_edge_tts.py \
+            --config "shorts/$PROJECT/config.json" \
+            --out-dir "build/$PROJECT/audio"
+
+      - name: Mix outro SFX and build beats metadata
+        # --base-wav mode: skips Mac-only MLX cloning, mixes the 3D outro SFX
+        # onto our Edge-TTS WAV and writes <name>_beats.json (main_frames).
+        # NOTE: in this mode the original script computes cuts by uniform
+        # split — scene.py therefore uses the EXACT cuts from edge_beats.json.
+        run: |
+          python scripts/synthesize_voice.py \
+            --config "shorts/$PROJECT/config.json" \
+            --out-dir "build/$PROJECT/audio" \
+            --base-wav "build/$PROJECT/audio/base_voice.wav" \
+            --atempo 1.0
+
+      - name: Render 5 diagnostic previews
+        run: |
+          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+            --python "shorts/$PROJECT/scene.py" -- \
+            --config "shorts/$PROJECT/config.json" \
+            --beats "build/$PROJECT/audio/edge_beats.json" \
+            --meta "build/$PROJECT/audio/${{ steps.paths.outputs.name }}_beats.json" \
+            --hook "shorts/$PROJECT/real_hook.png" \
+            --out "build/$PROJECT/frames_main" \
+            --samples "$SAMPLES" \
+            --preview-only
+
+      - name: Render main frames (Blender cutaway)
+        run: |
+          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+            --python "shorts/$PROJECT/scene.py" -- \
+            --config "shorts/$PROJECT/config.json" \
+            --beats "build/$PROJECT/audio/edge_beats.json" \
+            --meta "build/$PROJECT/audio/${{ steps.paths.outputs.name }}_beats.json" \
+            --hook "shorts/$PROJECT/real_hook.png" \
+            --out "build/$PROJECT/frames_main" \
+            --samples "$SAMPLES"
+
+      - name: Render 3D subscribe outro
+        run: |
+          BRAND="$(jq -r '.brand.name // "PRANSHU FILMS"' "shorts/$PROJECT/config.json")"
+          TAGLINE="$(jq -r '.brand.tagline // "3D SCIENCE"' "shorts/$PROJECT/config.json")"
+          CTA="$(jq -r '.brand.cta // "SUBSCRIBE NOW"' "shorts/$PROJECT/config.json")"
+          DONE="$(jq -r '.brand.done_label // "SUBSCRIBED"' "shorts/$PROJECT/config.json")"
+          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+            --python scripts/render_subscribe_outro.py -- \
+            --out-dir "build/$PROJECT/frames_outro" \
+            --brand "$BRAND" \
+            --tagline "$TAGLINE" \
+            --cta "$CTA" \
+            --done-label "$DONE" \
+            --samples "$SAMPLES"
+
+      - name: Mux final MP4
+        # render_subscribe_outro.py writes its sequence into
+        # <out-dir>/frames/frame_%04d.png, hence frames_outro/frames below.
+        run: |
+          bash scripts/mux_short.sh \
+            "build/$PROJECT/frames_main" \
+            "build/$PROJECT/frames_outro/frames" \
+            "build/$PROJECT/audio/${{ steps.paths.outputs.name }}_voice_with_outro.wav" \
+            "build/$PROJECT/${{ steps.paths.outputs.name }}_final.mp4"
+
+      - name: Upload finished Short and previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: short-${{ env.PROJECT }}
+          path: |
+            build/${{ env.PROJECT }}/*_final.mp4
+            build/${{ env.PROJECT }}/frames_main/previews/*.png
+            build/${{ env.PROJECT }}/audio/edge_beats.json
+            build/${{ env.PROJECT }}/audio/*_beats.json
+          if-no-files-found: warn
+          retention-days: 14

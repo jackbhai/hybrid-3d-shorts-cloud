@@ -1,0 +1,91 @@
+# Hybrid 3D Explainer Shorts — Cloud Renderer ☁️🎬
+
+Ye repo [pandeymynk/hybrid-3d-explainer-shorts](https://github.com/pandeymynk/hybrid-3d-explainer-shorts) skill ko **100% GitHub Actions par** chalaata hai.
+Blender rendering, TTS, sab kuch GitHub ke cloud runner par hota hai — **phone ki RAM bilkul use nahi hoti.** Phone se sirf "Run workflow" dabana hai aur bani hui video download karni hai.
+
+Har Short: vertical `1080×1920`, `30 fps` — pehle real photo hook (Beat 1), phir Blender 3D cutaway animation jo awaaz ke beats se frame-by-frame sync hoti hai (Beats 2–4), aur aakhir me animated 3D Subscribe outro.
+
+## Sirf idea bhejo, video milegi
+
+Tumhe kuch setup nahi karna. Flow bas itna hai:
+
+1. **Tum chat me sirf idea bhejte ho** — jaise "ceiling fan regulator kaise kaam karta hai".
+2. Muse us idea se naya project scaffold kar deta hai (`scripts/new_project.py` se `shorts/<slug>/` — config, beats, scene) aur `shorts/QUEUE.md` me row add ho jaati hai.
+3. **Push hote hi GitHub Actions** cloud me poori video render kar deta hai.
+4. Run ke **Artifacts** se ready `.mp4` mil jaati hai — phone se seedha download.
+
+## Cloud flow (sab automatic)
+
+```
+config.json (beats)
+   │
+   ├─► generate_edge_tts.py ─► base_voice.wav (48kHz mono) + edge_beats.json (EXACT cuts)
+   ├─► synthesize_voice.py --base-wav ─► voice_with_outro.wav + <name>_beats.json (main_frames)
+   ├─► Blender scene.py ─► 5 previews + main frames (cuts = edge_beats.json se, exact)
+   ├─► render_subscribe_outro.py ─► outro frames (106)
+   └─► mux_short.sh ─► <name>_final.mp4  (1080x1920, 30fps, yuv420p)
+                              │
+                              └─► Actions Artifact (14 din tak download ready)
+```
+
+## Repo structure
+
+```
+├── SKILL.md / references/ / examples/     # original skill (pandeymynk) — as-is
+├── scripts/
+│   ├── generate_edge_tts.py               # NEW: Edge-TTS narration + exact beat cuts
+│   ├── synthesize_voice.py                # original: outro SFX mix + beats metadata (--base-wav mode)
+│   ├── render_subscribe_outro.py          # original: 3D subscribe outro renderer
+│   ├── mux_short.sh                       # original: final MP4 mux
+│   ├── check_env.sh                       # original env check (local use)
+│   └── new_project.py                     # NEW: naya project scaffold karne ke liye
+├── shorts/
+│   ├── QUEUE.md                           # idea queue (pending / rendering / done)
+│   └── sample_click_pen/                  # sample project
+│       ├── config.json                    # topic, lang_code, 4 beats, cta_line, brand
+│       ├── real_hook.png                  # 1080x1920 opening photo hook
+│       └── scene.py                       # Blender cutaway scene (build_model() swap-able)
+└── .github/workflows/render-short.yml     # cloud render pipeline
+```
+
+## Video kaise banegi — step by step
+
+**Tumhe GitHub par kuch setup nahi karna** — repo push hote hi workflow ready hai. Bas video banane ke liye:
+
+1. Phone browser me repo kholo → **Actions** tab → left side **"Render Short (Cloud Blender)"**.
+2. **Run workflow** button → `project` me folder ka naam (default `sample_click_pen`), `samples` = `12` (fast chahiye to `8`, zyada saaf chahiye to `16`) → **Run workflow**.
+3. Run chalna shuru — audio banna, Blender previews, main frames, outro, mux — sab cloud par. (Ya phir `shorts/**` me koi push ho to run apne aap bhi start ho jaata hai, sample project ke saath.)
+4. Run khatm (green ✓) → run page ke neeche **Artifacts** section → **`short-sample_click_pen`** download karo.
+5. Zip ke andar milegi: **final `.mp4`**, 5 preview PNGs, aur beats JSON files. Zip phone me extract karke video seedha gallery/YouTube app se use karo.
+
+## Naya project kaise add karein
+
+Sabse aasan — scaffold script:
+
+```bash
+python scripts/new_project.py --slug ceiling_fan \
+  --topic "How a ceiling fan regulator controls speed" --lang hi \
+  --beat "Beat 1..." --beat "Beat 2..." --beat "Beat 3..." --beat "Beat 4..." \
+  --cta "Subscribe for more 3D science!"
+```
+
+Phir teen cheezein:
+
+1. `shorts/ceiling_fan/scene.py` me `build_model()` apne object ke mechanism ke hisaab se badlo (sample ka pen model starting point hai).
+2. `shorts/ceiling_fan/real_hook.png` ko **asli 1080×1920 photo** se replace karo (sample wali ek placeholder illustration hai — haath me pakda hua asli object best hook deta hai).
+3. `shorts/QUEUE.md` me row add karo, commit + push — Actions baaki sab kar dega.
+
+Manual tareeka bhi wahi hai: `shorts/sample_click_pen/` copy karo, `config.json` me topic/beats/brand badlo, scene aur hook photo badlo, push karo.
+
+## Zaroori notes
+
+- **Public repo = free unlimited Actions minutes** (standard runners par). Isi liye repo public rakho; private repo me minutes limited hote hain.
+- **Edge-TTS kyun?** Original skill awaaz ke liye `mlx-audio` (Chatterbox) use karti hai jo **sirf Apple Mac** par chalta hai — GitHub ke Linux runner par nahi. `generate_edge_tts.py` free `edge-tts` se har beat alag banata hai, exact duration measure karta hai, aur `edge_beats.json` me asli cuts deta hai.
+- **Exact cuts kahan se aate hain?** `synthesize_voice.py` ka `--base-wav` mode cuts ko uniform split se andaza lagata hai — is liye `scene.py` animation ke liye **`edge_beats.json` ke exact cuts** use karta hai, aur `synthesize_voice.py` se sirf `main_frames` + outro SFX mix liya jaata hai. Outro ke dauraan CTA line awaaz me nahi aati (sirf SFX aata hai) — ye `--base-wav` mode ki limit hai.
+- **Blender pinned hai: 5.0.1** (official tarball, workflow me cache hota hai taaki har run me dobara download na ho). CPU rendering fast rakhne ke liye scene me raytracing off hai aur samples default 12 hain.
+- **Compatibility note (outro script):** `scripts/render_subscribe_outro.py` original skill ka hai, bina badle rakha hai. Ye `scene.eevee.use_raytracing = True` set karta hai aur engine naam `BLENDER_EEVEE` use karta hai — Blender 5.0 me agar in properties ke naam/values alag hue to outro step fail ho sakta hai. Aisa ho to sirf usi script me chhota compatibility fix lagega; baaki pipeline (TTS, scene, mux) usse alag hai aur chalta rahega. Apni `scene.py` in dono cheezon ko try/except ke saath safely handle karti hai.
+- Final `.mp4` git me commit nahi hoti (`build/` gitignore me hai) — video hamesha Actions artifact se milegi, 14 din tak available.
+
+## License
+
+Original skill: MIT (dekho `LICENSE`).

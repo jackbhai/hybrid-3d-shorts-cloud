@@ -1,0 +1,11 @@
+{
+  "name": "sample_piezo_lighter",
+  "lang_code": "en",
+  "beats": [
+    "No battery and no flint inside this pocket lighter, so how does one click create fire?",
+    "When your thumb presses down, a stiff metal spring winds tighter until a tiny hammer snaps free!",
+    "It strikes a piezoelectric quartz crystal at high speed, compressing its atoms to burst 800 volts!",
+    "That tiny blue spark meets pressurized butane vapor at the nozzle, roaring instantly into flame!"
+  ],
+  "cta_line": "Subscribe to the lab for more breakdowns!"
+}
