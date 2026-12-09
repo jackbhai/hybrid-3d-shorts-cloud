@@ -13,6 +13,10 @@ Microsoft Edge TTS (`edge-tts`, free, no API key) instead:
   5. Concatenates the beats with a fixed silence gap into base_voice.wav.
   6. Writes edge_beats.json with exact per-beat start/end times and the
      30 fps frame cuts [1, c2, c3, c4] derived from those exact times.
+  7. If the config has a cta_line, also synthesizes it to cta_voice.wav
+     (same voice/format) and records cta_duration_s in edge_beats.json —
+     the workflow mixes it into the outro window of voice_with_outro.wav
+     so the subscribe outro has a spoken CTA, not SFX only (v7).
 
 The resulting base_voice.wav (48 kHz mono) is exactly what
 scripts/synthesize_voice.py expects for its --base-wav mode (outro SFX mix +
@@ -173,6 +177,31 @@ def main():
 
     measured_total = probe_duration(base_wav)
 
+    # 5b) Optional spoken CTA for the outro window (v7). Same voice and
+    # format as the beats; the workflow delays + mixes it over the outro
+    # SFX in voice_with_outro.wav. Missing cta_line -> skipped silently.
+    cta_duration = None
+    cta_line = (cfg.get("cta_line") or "").strip()
+    if cta_line:
+        cta_mp3 = os.path.join(work_dir, "cta.mp3")
+        cta_wav = os.path.join(work_dir, "cta.wav")
+        try:
+            run([sys.executable, "-m", "edge_tts",
+                 "--voice", voice, "--text", cta_line,
+                 "--write-media", cta_mp3])
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"edge-tts failed on cta_line. Original error:\n{exc}"
+            ) from exc
+        if not os.path.exists(cta_mp3) or os.path.getsize(cta_mp3) == 0:
+            raise RuntimeError(f"edge-tts produced no audio for cta_line: {cta_mp3}")
+        run(["ffmpeg", "-y", "-v", "error", "-i", cta_mp3,
+             "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le", cta_wav])
+        cta_duration = probe_duration(cta_wav)
+        cta_out = os.path.join(args.out_dir, "cta_voice.wav")
+        shutil.copyfile(cta_wav, cta_out)
+        print(f"  cta: {cta_duration:.3f}s -> {cta_out}")
+
     # 6) Exact frame cuts at 30 fps: frame numbering starts at 1, and a beat
     #    starting at t seconds begins on frame floor(t*30)+1. This matches the
     #    convention used by synthesize_voice.py (round(start*fps)+1 is within
@@ -189,6 +218,7 @@ def main():
         "beats": beat_meta,
         "total_duration_s": round(measured_total, 3),
         "cuts_frames": cuts_frames,
+        "cta_duration_s": round(cta_duration, 3) if cta_duration else None,
     }
     beats_json = os.path.join(args.out_dir, "edge_beats.json")
     with open(beats_json, "w", encoding="utf-8") as fh:
@@ -198,6 +228,8 @@ def main():
     print(f"base voice : {base_wav} ({measured_total:.3f}s @ {SAMPLE_RATE} Hz mono)")
     print(f"beats json : {beats_json}")
     print(f"cuts (30fps frames): {cuts_frames}")
+    if cta_duration:
+        print(f"cta voice          : cta_voice.wav ({cta_duration:.3f}s)")
     print(f"total main frames  : {int(round(measured_total * FPS))}")
 
 

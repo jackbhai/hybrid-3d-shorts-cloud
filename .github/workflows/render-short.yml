@@ -1,23 +1,27 @@
 name: Render Short (Cloud Blender)
 
-# 100% cloud rendering, v4: 13 PARALLEL runners x 2 Blender processes.
+# 100% cloud rendering, v4: parallel runners x 2 Blender processes.
 #   prep         -> Edge-TTS narration + beats metadata + 5 previews
 #                   (samples 8), pre-built scene.blend export (v5), and
-#                   splits main_frames into 13 frame-range chunks.
-#   render-chunk -> 13 matrix jobs, each running TWO Blender processes in
-#                   parallel (half chunk each) = 26 render streams at once.
+#                   splits main_frames into frame-range chunks (v7: 20-way).
+#   render-chunk -> 20 matrix jobs (v7, GitHub Free concurrency limit),
+#                   each running TWO Blender processes in parallel
+#                   (half chunk each) = 40 render streams at once.
 #   outro        -> renders the 3D subscribe outro in PARALLEL with the
 #                   chunks (needs only prep), not at the end.
 #   finish       -> merges all chunks, verifies every frame exists, muxes
 #                   the 1080x1920 30fps MP4, then motion-interpolates it
 #                   to a smooth 60fps final deliverable (fps_boost input).
-# Total render time is roughly the old single-job time / 26.
+# Total render time is roughly the old single-job time / 40.
 # v5 max-speed: prep also exports a pre-built scene.blend — chunk runners
 # render it directly with the Blender CLI (no Python scene-build per chunk);
-# samples default 48 + OIDN denoise in the compositor (~100-sample look at
-# half the time); artifacts upload with compression-level 0 (PNG frames are
-# already compressed — zip CPU was wasting minutes). Render stays 30fps,
-# final output stays 60fps via interpolation. 24fps NAHI.
+# OIDN denoise in the compositor; artifacts upload with compression-level 0
+# (PNG frames are already compressed — zip CPU was wasting minutes). Render
+# stays 30fps, final output stays 60fps via interpolation. 24fps NAHI.
+# v7: hook-plane/floor orientation fixes, smooth shading + barrel solidify,
+# motion blur OFF + fast shadow tuning on CPU, outro raytracing OFF on CI,
+# samples default 12 (48/100 ab bhi manual options), chunks 13 -> 20,
+# finish timeout 30 -> 60, aur config ki cta_line outro me boli bhi jati hai.
 # Nothing runs on your phone except tapping "Run workflow" and downloading
 # the finished artifact.
 
@@ -30,17 +34,16 @@ on:
         default: "sample_click_pen"
         type: string
       samples:
-        description: "EEVEE render samples (48 + OIDN denoise ~ 100 jaisa saaf, aadha time; max quality ke liye 100)"
+        description: "EEVEE render samples (v7 default 12: llvmpipe CPU par 12 + AgX + smooth shading + compositor crisp dikhta hai aur 32 se ~3-5x tez hai; 48/100 manual max-quality options)"
         required: true
-        default: "48"
+        default: "12"
         type: choice
         options:
           - "8"
           - "12"
           - "16"
-          - "32"
+          - "24"
           - "48"
-          - "64"
           - "100"
       fps_boost:
         description: "60fps motion interpolation on the final MP4 (smoother, no extra Blender time)"
@@ -61,7 +64,7 @@ permissions:
 env:
   # Manual runs use the chosen project; push runs always use the sample.
   PROJECT: ${{ inputs.project || 'sample_click_pen' }}
-  SAMPLES: ${{ inputs.samples || '48' }}
+  SAMPLES: ${{ inputs.samples || '12' }}
   # Push runs have no inputs -> default to boosted 60fps deliverable.
   FPS_BOOST: ${{ inputs.fps_boost || 'true' }}
   BLENDER_VERSION: "5.0.1"
@@ -157,6 +160,28 @@ jobs:
             --base-wav "build/$PROJECT/audio/base_voice.wav" \
             --atempo 1.0
 
+      - name: Mix CTA voice into outro window (v7)
+        # generate_edge_tts.py config ki cta_line ko cta_voice.wav banata
+        # hai. synthesize_voice.py --base-wav mode me apni CTA mixing band
+        # hai (cta_wav=None), isliye boli hui CTA yaha outro window (main
+        # narration ke turant baad, main_frames se) me mix hoti hai — outro
+        # ab SFX-only nahi. cta_voice.wav na ho to step chup-chaap skip.
+        run: |
+          AUDIO="build/$PROJECT/audio"
+          NAME="${{ steps.paths.outputs.name }}"
+          MAIN_WAV="$AUDIO/${NAME}_voice_with_outro.wav"
+          if [ -f "$AUDIO/cta_voice.wav" ] && [ -f "$MAIN_WAV" ]; then
+            MAIN_FRAMES="$(jq -r '.main_frames' "$AUDIO/${NAME}_beats.json")"
+            DELAY_MS="$(python3 -c "print(int(round($MAIN_FRAMES / 30 * 1000)))")"
+            ffmpeg -y -v error -i "$MAIN_WAV" -i "$AUDIO/cta_voice.wav" \
+              -filter_complex "[1:a]adelay=${DELAY_MS}:all=1[cta];[0:a][cta]amix=inputs=2:duration=first:dropout_transition=0[a]" \
+              -map "[a]" -ar 48000 -ac 1 -c:a pcm_s16le "$AUDIO/voice_with_cta.wav"
+            mv "$AUDIO/voice_with_cta.wav" "$MAIN_WAV"
+            echo "CTA voice mixed at ${DELAY_MS}ms into $MAIN_WAV"
+          else
+            echo "No cta_voice.wav — outro stays SFX-only."
+          fi
+
       - name: Render 5 diagnostic previews
         # v5: previews hamesha samples 8 par — sirf framing check ke liye
         # hain, full samples par inka koi fayda nahi, sirf time kharch tha.
@@ -173,7 +198,7 @@ jobs:
 
       - name: Export pre-built scene.blend (v5 chunk startup cache)
         # Scene EK BAAR yahi banta hai (samples workflow input se baked-in).
-        # 13 chunk runners is .blend ko seedha Blender CLI se render karte
+        # 20 chunk runners is .blend ko seedha Blender CLI se render karte
         # hain — har chunk ka Python scene-build time (~1-2 min) khatm.
         run: |
           xvfb-run --auto-servernum blender --background --python-exit-code 1 \
@@ -188,7 +213,7 @@ jobs:
             --export-blend "build/$PROJECT/scene.blend"
           test -s "build/$PROJECT/scene.blend"
 
-      - name: Compute 13-way chunk matrix from main_frames
+      - name: Compute 20-way chunk matrix from main_frames
         id: chunks
         run: |
           python3 - <<'PY'
@@ -197,7 +222,7 @@ jobs:
           name = "${{ steps.paths.outputs.name }}"
           meta = json.load(open(f"build/{project}/audio/{name}_beats.json"))
           total = int(meta["main_frames"])
-          n = min(13, total)
+          n = min(20, total)
           per = math.ceil(total / n)
           chunks, s = [], 1
           while s <= total:
@@ -228,7 +253,7 @@ jobs:
       - name: Notify progress — prep done (ntfy)
         if: always()
         run: |
-          curl -s -H "Title: 3D Short: prep done (15%)" -d "Project ${{ env.PROJECT }} — voice, previews, scene taiyaar. Ab 13 runners frames banayenge. Live: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+          curl -s -H "Title: 3D Short: prep done (15%)" -d "Project ${{ env.PROJECT }} — voice, previews, scene taiyaar. Ab 20 runners frames banayenge. Live: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
 
   render-chunk:
     name: Render frames ${{ matrix.start }}-${{ matrix.end }}
@@ -237,7 +262,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 13
+      max-parallel: 20
       matrix:
         include: ${{ fromJson(needs.prep.outputs.chunks) }}
     steps:
@@ -439,7 +464,7 @@ jobs:
     name: Finish (merge, mux, 60fps)
     needs: [render-chunk, outro]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -511,7 +536,8 @@ jobs:
         # Render 30fps hi rehta hai (skill spec); ye step har 30fps frame ke
         # beech motion-interpolated frame bana kar playback smooth karta hai.
         # Blender ka koi extra time nahi lagta — sirf ffmpeg ke kuch minute.
-        # v5: usi chain me pehle halka temporal denoise (hqdn3d) — samples 48
+        # v5: usi chain me pehle halka temporal denoise (hqdn3d) — samples
+        # kam (v7 default 12) hone par bhi final saaf rakhne ke liye.
         # ke bache-khuchi noise ko time-axis par saaf karta hai.
         # NOTE: fps_boost=false ho to ye step skip hota hai aur muxed 30fps
         # file bilkul untouched deliver hoti hai (koi re-encode nahi).

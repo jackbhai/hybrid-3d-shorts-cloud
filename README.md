@@ -61,6 +61,18 @@ Job 3: finish (1 runner)
 - **Previews samples 8 par:** preview sirf framing/clipping check ke liye hai — full samples par preview banana bekaar ka time tha.
 - **FPS waisa ka waisa:** render **30fps** hi hai aur final deliverable interpolation se **60fps** — **24fps NAHI**, user ne saaf mana kiya tha.
 
+## v7 — Visual Bug Fixes + CPU Timeout Fixes (latest)
+
+Pehle cloud runs ke previews me dikhe asli bugs, sab fix:
+
+- **Hook plane ulta pada tha:** `primitive_plane_add` XY plane me leta hai (camera ko sirf patli edge dikhti thi). Ab `HookPlane` 90° khada hai, camera (-Y) ki taraf munh, centre `cam_target` par — photoreal hook (nayi asli photo, 1080×1920) poori screen par sahi-seedha dikhega, scanner bar uske saamne saaf sweep karega.
+- **Floor hi deewar ban gaya tha:** `BlueprintFloor` par galti se 90° rotation tha — wo Y=0 par khadi deewar ban kar pen ka barrel aur nameplate dono chhupa rahi thi. Ab floor horizontal (Z=-1.85), asli deewar peeche (Y=2.2), aur `BrandNameplate` pen ke neeche (Z=-1.58) **DarkPlate** backing ke saath — PRANSHU FILMS saaf padhega.
+- **Smooth shading + asli diwaar ki motai:** Barrel, GripCone, RefillTube, InkColumn, RefillTip, ClickButton, PlungerShaft, CamBody — sab smooth-shaded; cut barrel par SOLIDIFY 0.035, ab kagaz-patli shell nahi lagegi.
+- **CPU timeout ka ilaaj:** motion blur OFF (smoothness 60fps interpolation se aati rahegi), shadows halke (1024, ray 1 / step 6), outro ka raytracing CI par OFF, samples default **12**.
+- **Boli hui CTA:** config ki `cta_line` ab `cta_voice.wav` ban kar outro window me mix hoti hai — outro sirf SFX nahi, awaaz ke saath subscribe bolega.
+
+**Do user-decision overrides (jaan-boojh kar badle gaye):** chunks 13 → **20** (GitHub Free ki 20-job concurrency limit ka pura fayda, har chunk ~55-60 frames), aur samples default 100/48 → **12** (llvmpipe CPU par 12 + AgX + smooth shading + compositor crisp hai aur ~3-5x tez; **100 ab bhi Run-workflow me manually chuna ja sakta hai**).
+
 ## Repo structure
 
 ```

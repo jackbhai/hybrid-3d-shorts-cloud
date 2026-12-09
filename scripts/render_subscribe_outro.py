@@ -525,11 +525,17 @@ def build_outro_scene(
     except Exception:
         scene.render.engine = "BLENDER_EEVEE"
     # NOTE: this 16 is only a build-time default — main() overwrites it with
-    # scene.eevee.taa_render_samples = args.samples (--samples, workflow
-    # passes 32 in the ultra profile) right after build_outro_scene returns.
+    # scene.eevee.taa_render_samples = args.samples (--samples; the workflow
+    # passes its SAMPLES input, default 12 since v7) right after
+    # build_outro_scene returns.
     scene.eevee.taa_render_samples = 16
+    # v7: raytracing OFF on CI / software GL (llvmpipe) — the 106-frame outro
+    # must finish in minutes inside the finish/outro job, and raytracing
+    # under software GL is what blew the timeout. A local GPU machine keeps
+    # the prettier raytraced look.
     try:
-        scene.eevee.use_raytracing = True
+        scene.eevee.use_raytracing = not (
+            os.environ.get("CI") or os.environ.get("LIBGL_ALWAYS_SOFTWARE"))
     except Exception:
         pass
     scene.render.resolution_x = 1080

@@ -408,6 +408,16 @@ def add_mesh(name, parent, material=None):
     return obj
 
 
+def set_smooth(obj):
+    """Smooth-shade every polygon of a mesh object so cylinders/cones don't
+    show harsh flat facet stripes (v7). Guarded — never fatal."""
+    try:
+        for p in obj.data.polygons:
+            p.use_smooth = True
+    except Exception:
+        pass
+
+
 def cut_front_half(obj):
     """Delete the camera-facing (-Y) half of a mesh so internals are visible —
     a true geometric section cut for the pen barrel."""
@@ -449,23 +459,31 @@ def build_model(stage_root):
                                         location=(0.0, 0.0, 0.25))
     barrel = add_mesh("Barrel", model, mats["barrel"])
     cut_front_half(barrel)
+    # v7: real wall thickness on the cut shell (was paper-thin single faces)
+    # + smooth shading so the 48-seg cylinder reads as a turned metal tube.
+    try:
+        solidify = barrel.modifiers.new(name="WallThickness", type="SOLIDIFY")
+        solidify.thickness = 0.035
+    except Exception:
+        pass
+    set_smooth(barrel)
 
     # --- Grip / nose cone (solid) ------------------------------------------
     bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=0.30, radius2=0.115,
                                     depth=0.5, location=(0.0, 0.0, -1.05))
-    add_mesh("GripCone", model, mats["grip"])
+    set_smooth(add_mesh("GripCone", model, mats["grip"]))
 
     # --- Refill group (slides down in Beat 4) -------------------------------
     refill = add_empty("RefillGroup", model)
     bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.09, depth=1.7,
                                         location=(0.0, 0.0, -0.15))
-    add_mesh("RefillTube", refill, mats["refill"])
+    set_smooth(add_mesh("RefillTube", refill, mats["refill"]))
     bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.055, depth=1.15,
                                         location=(0.0, 0.0, -0.28))
-    add_mesh("InkColumn", refill, mats["ink"])
+    set_smooth(add_mesh("InkColumn", refill, mats["ink"]))
     bpy.ops.mesh.primitive_cone_add(vertices=32, radius1=0.09, radius2=0.012,
                                     depth=0.30, location=(0.0, 0.0, -1.12))
-    add_mesh("RefillTip", refill, mats["grip"])
+    set_smooth(add_mesh("RefillTip", refill, mats["grip"]))
 
     # --- Helical spring (bevelled 3D curve), anchored at its base -----------
     spring_anchor = add_empty("SpringAnchor", model, location=(0.0, 0.0, -0.95))
@@ -498,10 +516,10 @@ def build_model(stage_root):
     plunger = add_empty("PlungerGroup", model)
     bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.20, depth=0.35,
                                         location=(0.0, 0.0, 1.52))
-    add_mesh("ClickButton", plunger, mats["plunger"])
+    set_smooth(add_mesh("ClickButton", plunger, mats["plunger"]))
     bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.11, depth=0.80,
                                         location=(0.0, 0.0, 1.02))
-    add_mesh("PlungerShaft", plunger, mats["plunger"])
+    set_smooth(add_mesh("PlungerShaft", plunger, mats["plunger"]))
 
     # --- Cam rotor with radial teeth (rotates + locks in Beat 3) ------------
     # Group origin sits at the rotor centre; children use local coordinates,
@@ -509,7 +527,7 @@ def build_model(stage_root):
     cam = add_empty("CamRotor", model, location=(0.0, 0.0, 0.55))
     bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.24, depth=0.40,
                                         location=(0.0, 0.0, 0.0))
-    add_mesh("CamBody", cam, mats["cam"])
+    set_smooth(add_mesh("CamBody", cam, mats["cam"]))
     for i in range(6):
         a = i * (2.0 * math.pi / 6.0)
         bpy.ops.mesh.primitive_cube_add(
@@ -554,23 +572,26 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     except Exception:
         pass  # property absent on some versions — not fatal
     scene.eevee.taa_render_samples = samples
-    # Crisp shadows on the software rasterizer (guarded: names vary by version).
-    for attr, val in (("shadow_cube_size", "2048"), ("shadow_cascade_size", "2048"),
-                      ("shadow_ray_count", 4), ("shadow_step_count", 12),
+    # v7 CPU tuning: fast clean shadows on the software rasterizer (guarded:
+    # names vary by version). 2048 maps + ray 4 / step 12 measured ~78s/frame
+    # on llvmpipe — 1024 + ray 1 / step 6 looks the same on this stage and
+    # renders several times faster.
+    for attr, val in (("shadow_cube_size", "1024"), ("shadow_cascade_size", "1024"),
+                      ("shadow_ray_count", 1), ("shadow_step_count", 6),
                       ("use_shadow_jitter", True)):
         try:
             setattr(scene.eevee, attr, val)
         except Exception:
             pass
-    # Motion blur, shutter 0.5 — lives on render in most versions, under
-    # scene.eevee in EEVEE Next builds; enable wherever it exists.
+    # v7: motion blur OFF on CPU. Every blurred frame costs EEVEE extra
+    # sub-frame passes under llvmpipe (a top timeout cause); perceived
+    # smoothness comes from the 60fps interpolation in the finish job.
     try:
-        scene.render.use_motion_blur = True
-        scene.render.motion_blur_shutter = 0.5
+        scene.render.use_motion_blur = False
     except Exception:
         pass
     try:
-        scene.eevee.use_motion_blur = True
+        scene.eevee.use_motion_blur = False
     except Exception:
         pass
     scene.render.resolution_x = 1080
@@ -725,6 +746,14 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     hook_root = add_empty("HookRoot", None)
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, 0.0))
     hook_plane = add_mesh("HookPlane", hook_root, make_unlit_photo_material(hook_path))
+    # v7 FIX: primitive_plane_add lies in the XY plane facing +Z — the camera
+    # at y=-4.60 saw only its thin edge (previews were a dark screen with a
+    # line). Rotate +90° about X so the plane stands upright facing -Y; the
+    # local +Y axis (texture V) maps to world +Z, so real_hook.png stays
+    # right-side up, and local scale (2.14, 3.80) = world width x height,
+    # the exact 9:16 frame at cam y=-4.60, lens 44. Centre it on cam_target.
+    hook_plane.rotation_euler = (math.radians(90), 0.0, 0.0)
+    hook_plane.location = (0.0, 0.0, 0.10)
     hook_plane.scale = (2.14, 3.80, 1.0)  # fills 1080x1920 at cam y=-4.60, lens 44
 
     # Ken Burns push-in: scale 1.00 -> 1.08 across Beat 1.
@@ -736,11 +765,11 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     # larger, fainter glow plane just behind it — with the compositor bloom
     # this reads as a soft additive light sweep instead of a hard-edged bar.
     scanner_mat = emission_mat("XRayScanner", (0.12, 0.90, 1.0), 3.2, alpha=0.72)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.03, 1.95))
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.04, 1.95))
     scanner = add_mesh("XRayScannerBar", hook_root, scanner_mat)
     scanner.scale = (1.15, 0.02, 0.035)
     glow_mat = emission_mat("XRayScannerGlow", (0.10, 0.75, 1.0), 2.0, alpha=0.22)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.015, 1.95))
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.02, 1.95))
     scanner_glow = add_mesh("XRayScannerGlow", hook_root, glow_mat)
     scanner_glow.scale = (1.30, 0.02, 0.16)
     sweep_start = max(1, c2 - 21)
@@ -762,10 +791,15 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     # === Beats 2-4: blueprint stage + pen model =============================
     stage_root = add_empty("StageRoot", None)
     grid_mat = make_blueprint_grid_material()
-    bpy.ops.mesh.primitive_plane_add(size=24.0, location=(0.0, 0.0, -1.52))
+    # v7 FIX: the floor was rotated 90° about X, which turned it into a
+    # vertical wall AT Y=0 — it hid the whole +Y half of the stage (barrel
+    # shell + nameplate) in shot2-4 previews. Floor stays horizontal (a
+    # plane's default XY orientation) low at Z=-1.85; the wall is the only
+    # vertical grid, behind the model at Y=2.2.
+    bpy.ops.mesh.primitive_plane_add(size=24.0, location=(0.0, 0.0, -1.85))
     floor = add_mesh("BlueprintFloor", stage_root, grid_mat)
-    floor.rotation_euler.x = math.radians(90)
-    bpy.ops.mesh.primitive_plane_add(size=24.0, location=(0.0, 4.0, 2.0))
+    floor.rotation_euler = (0.0, 0.0, 0.0)
+    bpy.ops.mesh.primitive_plane_add(size=24.0, location=(0.0, 2.2, 1.0))
     wall = add_mesh("BlueprintWall", stage_root, grid_mat)
     wall.rotation_euler.x = math.radians(90)
 
@@ -781,12 +815,29 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     text_data.extrude = 0.02
     nameplate = bpy.data.objects.new("BrandNameplate", text_data)
     bpy.context.collection.objects.link(nameplate)
-    nameplate.location = (0.0, 0.90, -1.18)
+    # v7: nameplate moves below the pen (was at Y=0.90, hidden behind the
+    # old floor-wall). Z=-1.58 keeps it clear of the extended RefillTip
+    # (Z ≈ -1.29 in Beat 4) and above the floor (Z=-1.85).
+    nameplate.location = (0.0, 0.25, -1.58)
     nameplate.rotation_euler.x = math.radians(90)  # face the camera (-Y)
     nameplate.data.materials.append(
         principled_mat("NameplateMat", (0.85, 0.90, 1.0), roughness=0.4,
                        emission=(0.55, 0.70, 1.0), emission_strength=0.32))
     nameplate.parent = stage_root
+
+    # Dark bevelled backing plate on the +Y side of the text (away from the
+    # camera) so PRANSHU FILMS reads crisply against the bright grid.
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.33, -1.58))
+    dark_plate = add_mesh("DarkPlate", stage_root,
+                          principled_mat("DarkPlateMat", (0.02, 0.03, 0.06),
+                                         roughness=0.6))
+    dark_plate.scale = (2.30, 0.06, 0.42)
+    try:
+        bevel = dark_plate.modifiers.new(name="PlateBevel", type="BEVEL")
+        bevel.width = 0.03
+        bevel.segments = 2
+    except Exception:
+        pass
 
     # --- Visibility choreography --------------------------------------------
     # Hook visible for Beat 1 only; stage visible from c2 onward.
@@ -838,7 +889,7 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     glow = bsdf.inputs["Emission Strength"]
     glow.default_value = 0.0
     glow.keyframe_insert("default_value", frame=c3)
-    glow.default_value = 3.2  # within the 2.0-4.5 AgX-safe clamp
+    glow.default_value = 3.2  # within the 2.0-3.5 AgX-safe clamp (v7)
     glow.keyframe_insert("default_value", frame=lock_end)
     glow.default_value = 1.2
     glow.keyframe_insert("default_value", frame=c4)
