@@ -19,7 +19,15 @@ Run (as the GitHub Actions workflow does):
         --meta    build/sample_click_pen/audio/sample_click_pen_beats.json \
         --hook    shorts/sample_click_pen/real_hook.png \
         --out     build/sample_click_pen/frames_main \
-        --samples 12 [--preview-only]
+        --samples 32 [--preview-only]
+
+Ultra quality profile (v2): 32 TAA samples, motion blur, macro depth of
+field on Beats 3-4, 3-point soft lighting, clearcoat PBR materials,
+gradient world, Bezier-eased animation with spring overshoot, and a
+guarded Glare/Color-Balance compositor pass. EEVEE raytracing stays OFF
+on purpose: on the GitHub cloud runner there is no GPU (llvmpipe/xvfb
+software GL), where raytracing is impractically slow and crash-prone —
+quality here comes from samples, lighting, materials and post FX instead.
 
 Frame/cut logic:
   * Total main frames come from the synthesize_voice.py meta file
@@ -52,7 +60,7 @@ def parse_args():
     p.add_argument("--meta", default="", help="<name>_beats.json from synthesize_voice.py (main_frames)")
     p.add_argument("--hook", required=True, help="real_hook.png (1080x1920)")
     p.add_argument("--out", required=True, help="Output directory for frame_%04d.png")
-    p.add_argument("--samples", type=int, default=12, help="EEVEE TAA render samples (8/12/16)")
+    p.add_argument("--samples", type=int, default=32, help="EEVEE TAA render samples (ultra default 32; CLI overrides)")
     p.add_argument("--preview-only", action="store_true", help="Render only the 5 diagnostic previews")
     return p.parse_args(argv)
 
@@ -83,14 +91,32 @@ def key_loc(obj, frame, z=None, y=None):
     obj.keyframe_insert("location", frame=frame)
 
 
+def _set_input(node, name, value):
+    """Set a shader input if it exists on this Blender version (guarded)."""
+    try:
+        if name in node.inputs:
+            node.inputs[name].default_value = value
+    except Exception:
+        pass
+
+
 def principled_mat(name, color, roughness=0.5, metallic=0.0,
-                   emission=None, emission_strength=0.0, alpha=1.0):
+                   emission=None, emission_strength=0.0, alpha=1.0,
+                   coat_weight=0.0, coat_roughness=0.15, sheen=0.0):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = (*color, 1.0)
     bsdf.inputs["Roughness"].default_value = roughness
     bsdf.inputs["Metallic"].default_value = metallic
+    # Ultra PBR: clearcoat lacquer layer (metal + glossy plastic parts) and a
+    # touch of sheen on matte plastics — cheap in EEVEE, big realism win.
+    if coat_weight > 0.0:
+        _set_input(bsdf, "Coat Weight", coat_weight)
+        _set_input(bsdf, "Coat Roughness", coat_roughness)
+    if sheen > 0.0:
+        _set_input(bsdf, "Sheen Weight", sheen)
+        _set_input(bsdf, "Sheen Roughness", 0.5)
     if emission is not None:
         bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
         bsdf.inputs["Emission Strength"].default_value = emission_strength
@@ -126,6 +152,103 @@ def emission_mat(name, color, strength, alpha=1.0):
         nt.links.new(emit.outputs["Emission"], mix.inputs[2])
         nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
     return mat
+
+
+# --------------------------------------------------------------------------
+# Ultra quality helpers (v2) — every Blender-version-sensitive call guarded
+# --------------------------------------------------------------------------
+
+def _iter_fcurves(action):
+    """Yield fcurves from both legacy actions and Blender 4.4+/5.x layered
+    actions (layers -> strips -> channelbag)."""
+    try:
+        for fc in action.fcurves:
+            yield fc
+        return
+    except Exception:
+        pass
+    try:
+        for layer in action.layers:
+            for strip in layer.strips:
+                bag = getattr(strip, "channelbag", None)
+                if bag is not None:
+                    for fc in bag.fcurves:
+                        yield fc
+    except Exception:
+        pass
+
+
+def apply_animation_polish():
+    """Make every animated curve ease like hand-keyed animation: BEZIER
+    interpolation with AUTO_CLAMPED handles. Visibility (hide_*) curves are
+    skipped — those must stay hard cuts, never cross-fades."""
+    try:
+        for action in bpy.data.actions:
+            for fc in _iter_fcurves(action):
+                if "hide_" in fc.data_path:
+                    continue
+                for kp in fc.keyframe_points:
+                    try:
+                        kp.interpolation = "BEZIER"
+                        kp.handle_left_type = "AUTO_CLAMPED"
+                        kp.handle_right_type = "AUTO_CLAMPED"
+                    except Exception:
+                        pass
+    except Exception as exc:
+        print(f"Animation polish skipped: {exc}")
+
+
+def build_compositor(scene):
+    """Small post pass: Render Layers -> Glare (Fog Glow bloom) -> gentle
+    Color Balance lift -> Composite + Viewer.
+
+    Blender 5.0 moved the compositor to scene.compositing_node_group while
+    older versions use scene.use_nodes + scene.node_tree. Try the new API,
+    fall back to the legacy one, and NEVER crash the render over post FX.
+    """
+    def _populate(nt):
+        nodes, links = nt.nodes, nt.links
+        rl = nodes.new("CompositorNodeRLayers")
+        glare = nodes.new("CompositorNodeGlare")
+        # Legacy API exposes these as properties; 5.x uses input sockets.
+        for prop, val in (("glare_type", "FOG_GLOW"), ("quality", "MEDIUM"),
+                          ("threshold", 0.8), ("mix", -0.35), ("size", 7)):
+            try:
+                setattr(glare, prop, val)
+            except Exception:
+                pass
+        for sock, val in (("Threshold", 0.8), ("Mix", -0.35)):
+            _set_input(glare, sock, val)
+        balance = nodes.new("CompositorNodeColorBalance")
+        try:
+            balance.lift = (1.04, 1.04, 1.06)   # slight cool lift in shadows
+            balance.gamma = (1.0, 1.0, 1.0)
+            balance.gain = (1.03, 1.03, 1.03)
+        except Exception:
+            pass
+        comp = nodes.new("CompositorNodeComposite")
+        viewer = nodes.new("CompositorNodeViewer")
+        links.new(rl.outputs["Image"], glare.inputs["Image"])
+        links.new(glare.outputs["Image"], balance.inputs["Image"])
+        links.new(balance.outputs["Image"], comp.inputs["Image"])
+        links.new(balance.outputs["Image"], viewer.inputs["Image"])
+
+    try:
+        group = bpy.data.node_groups.new("UltraPostFX", "CompositorNodeTree")
+        scene.compositing_node_group = group
+        _populate(group)
+        print("Compositor: UltraPostFX node group active (Blender 5.x API).")
+        return
+    except Exception as exc:
+        print(f"Compositor new API failed ({exc}); trying legacy node_tree.")
+    try:
+        scene.use_nodes = True
+        nt = scene.node_tree
+        nt.nodes.clear()
+        _populate(nt)
+        print("Compositor: legacy node_tree active.")
+    except Exception as exc:
+        print(f"Compositor skipped (render continues without post FX): {exc}")
 
 
 # --------------------------------------------------------------------------
@@ -252,13 +375,18 @@ def build_model(stage_root):
     model = add_empty("PenModel", stage_root, location=(0.0, 0.0, 0.20))
 
     mats = {
-        "barrel": principled_mat("BarrelShell", (0.55, 0.65, 0.80), roughness=0.32, metallic=0.15),
-        "grip": principled_mat("GripMetal", (0.35, 0.38, 0.42), roughness=0.28, metallic=0.85),
-        "refill": principled_mat("RefillTube", (0.92, 0.93, 0.95), roughness=0.35),
-        "ink": principled_mat("Ink", (0.05, 0.10, 0.55), roughness=0.4),
-        "steel": principled_mat("SpringSteel", (0.75, 0.78, 0.82), roughness=0.25, metallic=0.9),
-        "plunger": principled_mat("Plunger", (0.90, 0.35, 0.10), roughness=0.4),
-        "cam": principled_mat("CamRotor", (0.95, 0.70, 0.15), roughness=0.35,
+        # Ultra PBR set: metals get clearcoat lacquer; plastics sit at
+        # roughness ~0.35 with a hint of sheen — near-photoreal under EEVEE.
+        "barrel": principled_mat("BarrelShell", (0.55, 0.65, 0.80), roughness=0.28, metallic=0.85,
+                                 coat_weight=1.0, coat_roughness=0.15),
+        "grip": principled_mat("GripMetal", (0.35, 0.38, 0.42), roughness=0.30, metallic=0.9,
+                               coat_weight=1.0, coat_roughness=0.15),
+        "refill": principled_mat("RefillTube", (0.92, 0.93, 0.95), roughness=0.35, sheen=0.3),
+        "ink": principled_mat("Ink", (0.05, 0.10, 0.55), roughness=0.35, sheen=0.2),
+        "steel": principled_mat("SpringSteel", (0.75, 0.78, 0.82), roughness=0.22, metallic=1.0,
+                                coat_weight=0.6, coat_roughness=0.2),
+        "plunger": principled_mat("Plunger", (0.90, 0.35, 0.10), roughness=0.35, sheen=0.3),
+        "cam": principled_mat("CamRotor", (0.95, 0.70, 0.15), roughness=0.35, sheen=0.3,
                                emission=(1.0, 0.45, 0.05), emission_strength=0.0),
     }
 
@@ -364,10 +492,33 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     except Exception:
         scene.render.engine = "BLENDER_EEVEE"        # older fallback
     try:
-        scene.eevee.use_raytracing = False           # fast CPU cloud renders
+        # EEVEE raytracing OFF by design: the GitHub runner has NO GPU
+        # (llvmpipe software GL under xvfb) — raytracing there is
+        # impractically slow and crash-prone. Ultra quality in this profile
+        # comes from samples + lighting + PBR materials + post FX instead.
+        scene.eevee.use_raytracing = False
     except Exception:
         pass  # property absent on some versions — not fatal
     scene.eevee.taa_render_samples = samples
+    # Crisp shadows on the software rasterizer (guarded: names vary by version).
+    for attr, val in (("shadow_cube_size", "2048"), ("shadow_cascade_size", "2048"),
+                      ("shadow_ray_count", 4), ("shadow_step_count", 12),
+                      ("use_shadow_jitter", True)):
+        try:
+            setattr(scene.eevee, attr, val)
+        except Exception:
+            pass
+    # Motion blur, shutter 0.5 — lives on render in most versions, under
+    # scene.eevee in EEVEE Next builds; enable wherever it exists.
+    try:
+        scene.render.use_motion_blur = True
+        scene.render.motion_blur_shutter = 0.5
+    except Exception:
+        pass
+    try:
+        scene.eevee.use_motion_blur = True
+    except Exception:
+        pass
     scene.render.resolution_x = 1080
     scene.render.resolution_y = 1920
     scene.render.resolution_percentage = 100
@@ -376,11 +527,63 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     scene.frame_end = total_frames
     scene.render.image_settings.file_format = "PNG"
 
+    # Color management: AgX + punchy look + a touch of exposure.
+    try:
+        scene.view_settings.view_transform = "AgX"
+    except Exception:
+        pass
+    for look in ("Medium High Contrast", "Punchy", "High Contrast"):
+        try:
+            scene.view_settings.look = look
+            break
+        except Exception:
+            continue
+    try:
+        scene.view_settings.exposure = 0.2
+    except Exception:
+        pass
+
+    # World: subtle dark-blue gradient environment (reflections read far
+    # richer than a flat color), built from nodes with a flat fallback.
     world = bpy.data.worlds["World"] if bpy.data.worlds else bpy.data.worlds.new("World")
     scene.world = world
     world.use_nodes = True
-    world.node_tree.nodes["Background"].inputs[0].default_value = (0.015, 0.03, 0.07, 1.0)
-    world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
+    try:
+        wnt = world.node_tree
+        wnt.nodes.clear()
+        wout = wnt.nodes.new("ShaderNodeOutputWorld")
+        bg = wnt.nodes.new("ShaderNodeBackground")
+        bg.inputs["Strength"].default_value = 0.55
+        ramp = wnt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.25
+        ramp.color_ramp.elements[0].color = (0.006, 0.012, 0.030, 1.0)
+        ramp.color_ramp.elements[1].position = 0.85
+        ramp.color_ramp.elements[1].color = (0.050, 0.110, 0.230, 1.0)
+        grad = wnt.nodes.new("ShaderNodeTexGradient")
+        try:
+            grad.gradient_type = "LINEAR"
+        except Exception:
+            pass
+        mapping = wnt.nodes.new("ShaderNodeMapping")
+        mapping.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(90))
+        coord = wnt.nodes.new("ShaderNodeTexCoord")
+        wnt.links.new(coord.outputs["Generated"], mapping.inputs["Vector"])
+        wnt.links.new(mapping.outputs["Vector"], grad.inputs["Vector"])
+        wnt.links.new(grad.outputs["Color"], ramp.inputs["Fac"])
+        wnt.links.new(ramp.outputs["Color"], bg.inputs["Color"])
+        wnt.links.new(bg.outputs["Background"], wout.inputs["Surface"])
+    except Exception as exc:
+        print(f"World gradient failed ({exc}); flat world fallback.")
+        try:
+            wnt = world.node_tree
+            wnt.nodes.clear()
+            wout = wnt.nodes.new("ShaderNodeOutputWorld")
+            bg = wnt.nodes.new("ShaderNodeBackground")
+            bg.inputs["Color"].default_value = (0.015, 0.03, 0.07, 1.0)
+            bg.inputs["Strength"].default_value = 1.0
+            wnt.links.new(bg.outputs["Background"], wout.inputs["Surface"])
+        except Exception:
+            pass
 
     c2, c3, c4 = cuts[1], cuts[2], cuts[3]
     last = total_frames
@@ -401,18 +604,60 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     track.up_axis = "UP_Y"
     scene.camera = cam
 
-    # --- Lights for the lit stage (hook plane is unlit emission) ------------
+    # --- Depth of field: deep focus for Beats 1-2, macro focus (f/2.0) on
+    # the cam/spring area for Beats 3-4. Focus target sits at the cam rotor
+    # (model z 0.55 + model offset 0.20); aperture is keyframed per beat.
+    focus_target = bpy.data.objects.new("DOFFocus", None)
+    bpy.context.collection.objects.link(focus_target)
+    focus_target.location = (0.0, 0.0, 0.75)
+    try:
+        cam_data.dof.use_dof = True
+        cam_data.dof.focus_object = focus_target
+        cam_data.dof.aperture_fstop = 5.6
+        cam_data.keyframe_insert("dof.aperture_fstop", frame=1)
+        cam_data.keyframe_insert("dof.aperture_fstop", frame=max(2, c3 - 1))
+        cam_data.dof.aperture_fstop = 2.0
+        cam_data.keyframe_insert("dof.aperture_fstop", frame=c3)
+        cam_data.keyframe_insert("dof.aperture_fstop", frame=total_frames)
+    except Exception as exc:
+        print(f"DOF setup skipped: {exc}")
+
+    # --- 3-point lighting for the lit stage (hook plane is unlit emission) --
+    # Key: big soft Area (soft shadows). Rim: cool Area from behind for edge
+    # separation. Fill: warm Point, low energy, lifts the shadow side.
     sun_data = bpy.data.lights.new("KeyArea", type="AREA")
-    sun_data.energy = 900.0
+    sun_data.energy = 1100.0
     sun_data.shape = "DISK"
-    sun_data.size = 3.0
+    sun_data.size = 4.5  # large source = soft shadow edges
+    try:
+        sun_data.color = (1.0, 0.97, 0.92)
+    except Exception:
+        pass
     sun = bpy.data.objects.new("KeyArea", sun_data)
     bpy.context.collection.objects.link(sun)
     sun.location = (1.5, -2.5, 3.5)
     sun.rotation_euler = (math.radians(55), 0.0, math.radians(25))
 
+    rim_data = bpy.data.lights.new("RimArea", type="AREA")
+    rim_data.energy = 1400.0
+    rim_data.shape = "DISK"
+    rim_data.size = 3.0
+    try:
+        rim_data.color = (0.55, 0.75, 1.0)  # cool blue rim
+    except Exception:
+        pass
+    rim = bpy.data.objects.new("RimArea", rim_data)
+    bpy.context.collection.objects.link(rim)
+    rim.location = (-1.8, 2.8, 2.6)
+    rim.rotation_euler = (math.radians(-50), 0.0, math.radians(-145))
+
     fill_data = bpy.data.lights.new("FillPoint", type="POINT")
-    fill_data.energy = 60.0
+    fill_data.energy = 45.0
+    try:
+        fill_data.color = (1.0, 0.82, 0.62)  # warm fill
+        fill_data.shadow_soft_size = 0.6
+    except Exception:
+        pass
     fill = bpy.data.objects.new("FillPoint", fill_data)
     bpy.context.collection.objects.link(fill)
     fill.location = (-2.0, -2.0, 0.5)
@@ -428,25 +673,32 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     hook_plane.scale = (2.14 * 1.08, 3.80 * 1.08, 1.0)
     hook_plane.keyframe_insert("scale", frame=max(2, c2 - 1))
 
-    # Cyan X-Ray scanner bar (emission 3.2, alpha 0.72, BLENDED).
+    # Cyan X-Ray scanner bar (emission 3.2, alpha 0.72, BLENDED) plus a
+    # larger, fainter glow plane just behind it — with the compositor bloom
+    # this reads as a soft additive light sweep instead of a hard-edged bar.
     scanner_mat = emission_mat("XRayScanner", (0.12, 0.90, 1.0), 3.2, alpha=0.72)
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.03, 1.95))
     scanner = add_mesh("XRayScannerBar", hook_root, scanner_mat)
     scanner.scale = (1.15, 0.02, 0.035)
+    glow_mat = emission_mat("XRayScannerGlow", (0.10, 0.75, 1.0), 2.0, alpha=0.22)
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.015, 1.95))
+    scanner_glow = add_mesh("XRayScannerGlow", hook_root, glow_mat)
+    scanner_glow.scale = (1.30, 0.02, 0.16)
     sweep_start = max(1, c2 - 21)
-    scanner.hide_render = True
-    scanner.hide_viewport = True
-    scanner.keyframe_insert("hide_render", frame=1)
-    scanner.keyframe_insert("hide_viewport", frame=1)
-    if sweep_start > 1:
-        scanner.keyframe_insert("hide_render", frame=sweep_start - 1)
-        scanner.keyframe_insert("hide_viewport", frame=sweep_start - 1)
-    scanner.hide_render = False
-    scanner.hide_viewport = False
-    scanner.keyframe_insert("hide_render", frame=sweep_start)
-    scanner.keyframe_insert("hide_viewport", frame=sweep_start)
-    key_loc(scanner, sweep_start, z=1.95)
-    key_loc(scanner, max(sweep_start + 1, c2 - 1), z=-1.95)
+    for bar in (scanner, scanner_glow):
+        bar.hide_render = True
+        bar.hide_viewport = True
+        bar.keyframe_insert("hide_render", frame=1)
+        bar.keyframe_insert("hide_viewport", frame=1)
+        if sweep_start > 1:
+            bar.keyframe_insert("hide_render", frame=sweep_start - 1)
+            bar.keyframe_insert("hide_viewport", frame=sweep_start - 1)
+        bar.hide_render = False
+        bar.hide_viewport = False
+        bar.keyframe_insert("hide_render", frame=sweep_start)
+        bar.keyframe_insert("hide_viewport", frame=sweep_start)
+        key_loc(bar, sweep_start, z=1.95)
+        key_loc(bar, max(sweep_start + 1, c2 - 1), z=-1.95)
 
     # === Beats 2-4: blueprint stage + pen model =============================
     stage_root = add_empty("StageRoot", None)
@@ -486,11 +738,12 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     key_vis(stage_root, max(2, c2 - 1), True)
     key_vis(stage_root, c2, False)
     # Scanner keys were inserted before key_vis ran on hook_root; re-assert
-    # the sweep visibility at the end so the bar only shows during the sweep.
-    scanner.hide_render = True
-    scanner.keyframe_insert("hide_render", frame=c2)
-    scanner.hide_render = False
-    scanner.keyframe_insert("hide_render", frame=max(sweep_start, c2 - 1))
+    # the sweep visibility at the end so the bars only show during the sweep.
+    for bar in (scanner, scanner_glow):
+        bar.hide_render = True
+        bar.keyframe_insert("hide_render", frame=c2)
+        bar.hide_render = False
+        bar.keyframe_insert("hide_render", frame=max(sweep_start, c2 - 1))
 
     # --- Mechanism animation, locked to cuts --------------------------------
     plunger = parts["plunger"]
@@ -499,14 +752,20 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     refill = parts["refill"]
     press_end = c2 + max(2, int((c3 - c2) * 0.6))
 
-    # Beat 2: plunger presses down, spring compresses (anchored at base).
+    # Beat 2: plunger presses down, spring compresses (anchored at base) —
+    # with a physical overshoot: both press slightly PAST the target, then
+    # settle back, which is what makes the click feel snappy and real.
+    settle = min(c3, press_end + 6)
     key_loc(plunger, c2, z=0.0)
-    key_loc(plunger, press_end, z=-0.28)
+    key_loc(plunger, press_end, z=-0.31)   # overshoot past -0.28
+    key_loc(plunger, settle, z=-0.28)      # settle
     key_loc(plunger, c3, z=-0.28)
     spring.scale = (1.0, 1.0, 1.0)
     spring.keyframe_insert("scale", frame=c2)
-    spring.scale = (1.0, 1.0, 0.55)
+    spring.scale = (1.0, 1.0, 0.50)        # overshoot past 0.55
     spring.keyframe_insert("scale", frame=press_end)
+    spring.scale = (1.0, 1.0, 0.55)        # settle
+    spring.keyframe_insert("scale", frame=settle)
     spring.keyframe_insert("scale", frame=c3)
 
     # Beat 3: cam rotates 45 degrees and locks; teeth glow pulses.
@@ -542,6 +801,28 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     key_loc(cam, 1, y=-4.60)
     key_loc(cam, c4, y=-4.60)
     key_loc(cam, last, y=-4.15)
+
+    # --- Idle float: the pen group breathes (±0.5° tilt + tiny bob) across
+    # Beats 2-4 so no held frame ever looks frozen.
+    model = parts["model"]
+    base_z = 0.20
+    sign = 1.0
+    f = c2
+    while f <= last:
+        model.rotation_euler.x = math.radians(0.5) * sign
+        model.location.z = base_z + 0.012 * sign
+        model.keyframe_insert("rotation_euler", frame=f)
+        model.keyframe_insert("location", frame=f)
+        sign = -sign
+        f += 45
+    model.rotation_euler.x = 0.0
+    model.location.z = base_z
+    model.keyframe_insert("rotation_euler", frame=last)
+    model.keyframe_insert("location", frame=last)
+
+    # --- Final ultra passes: Bezier easing everywhere + compositor FX -----
+    apply_animation_polish()
+    build_compositor(scene)
 
     return scene
 

@@ -16,12 +16,14 @@ on:
       samples:
         description: "EEVEE render samples (higher = cleaner, slower)"
         required: true
-        default: "12"
+        default: "32"
         type: choice
         options:
           - "8"
           - "12"
           - "16"
+          - "32"
+          - "64"
   push:
     branches:
       - main

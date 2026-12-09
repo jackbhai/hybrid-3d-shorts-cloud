@@ -53,7 +53,7 @@ config.json (beats)
 **Tumhe GitHub par kuch setup nahi karna** — repo push hote hi workflow ready hai. Bas video banane ke liye:
 
 1. Phone browser me repo kholo → **Actions** tab → left side **"Render Short (Cloud Blender)"**.
-2. **Run workflow** button → `project` me folder ka naam (default `sample_click_pen`), `samples` = `12` (fast chahiye to `8`, zyada saaf chahiye to `16`) → **Run workflow**.
+2. **Run workflow** button → `project` me folder ka naam (default `sample_click_pen`), `samples` = `32` (ultra default; fast chahiye to `8`/`12`, sabse saaf chahiye to `64`) → **Run workflow**.
 3. Run chalna shuru — audio banna, Blender previews, main frames, outro, mux — sab cloud par. (Ya phir `shorts/**` me koi push ho to run apne aap bhi start ho jaata hai, sample project ke saath.)
 4. Run khatm (green ✓) → run page ke neeche **Artifacts** section → **`short-sample_click_pen`** download karo.
 5. Zip ke andar milegi: **final `.mp4`**, 5 preview PNGs, aur beats JSON files. Zip phone me extract karke video seedha gallery/YouTube app se use karo.
@@ -77,12 +77,28 @@ Phir teen cheezein:
 
 Manual tareeka bhi wahi hai: `shorts/sample_click_pen/` copy karo, `config.json` me topic/beats/brand badlo, scene aur hook photo badlo, push karo.
 
+## Ultra Quality profile (v2)
+
+Scene ab "ultra" profile par render hoti hai — Pixar ke paas-paas wali polish, lekin GitHub ke CPU runner ke budget ke andar:
+
+- **32 TAA samples** default (workflow me 8/12/16/32/64 choose kar sakte ho; zyada samples = saaf image, zyada time)
+- **Motion blur** (shutter 0.5) — movement soft aur filmic lagta hai, robotic nahi
+- **Depth of Field** — Beats 3–4 (macro mechanism shots) me f/2.0 focus cam/spring par, background soft blur; Beats 1–2 deep focus
+- **3-point lighting** — bada soft key light (soft shadows), cool blue rim light, warm fill
+- **Clearcoat PBR materials** — metal parts par lacquer layer, plastics roughness ~0.35 + halki sheen, gradient world environment se behtar reflections
+- **Compositor post FX** — Fog Glow bloom + halka color-balance lift (Blender 5.0 API ke saath guarded, fail ho to render bina FX ke bhi chalega)
+- **Animation polish** — saari keyframes Bezier + AUTO_CLAMPED easing, spring ka overshoot-settle (asli click jaisa snap), aur pen par halka idle float taaki koi frame frozen na lage
+
+**Jaankari ke liye — kya OFF hai aur kyun:** EEVEE **raytracing band** hai. GitHub runner par **GPU hota hi nahi** (xvfb/llvmpipe software rendering), wahan raytracing bahut slow aur crash-prone hai — quality samples, lighting, materials aur post FX se aati hai.
+
+**Honest ceiling:** ye ek **stylized-premium** look hai. Pixar ka asal look Cycles ke path-traced rendering se aata hai jo CPU cloud par practical nahi hai — us level ke liye GPU render farm lagega. Is profile me jo mil raha hai wo CPU par milne wala sabse saaf, polished result hai.
+
 ## Zaroori notes
 
 - **Public repo = free unlimited Actions minutes** (standard runners par). Isi liye repo public rakho; private repo me minutes limited hote hain.
 - **Edge-TTS kyun?** Original skill awaaz ke liye `mlx-audio` (Chatterbox) use karti hai jo **sirf Apple Mac** par chalta hai — GitHub ke Linux runner par nahi. `generate_edge_tts.py` free `edge-tts` se har beat alag banata hai, exact duration measure karta hai, aur `edge_beats.json` me asli cuts deta hai.
 - **Exact cuts kahan se aate hain?** `synthesize_voice.py` ka `--base-wav` mode cuts ko uniform split se andaza lagata hai — is liye `scene.py` animation ke liye **`edge_beats.json` ke exact cuts** use karta hai, aur `synthesize_voice.py` se sirf `main_frames` + outro SFX mix liya jaata hai. Outro ke dauraan CTA line awaaz me nahi aati (sirf SFX aata hai) — ye `--base-wav` mode ki limit hai.
-- **Blender pinned hai: 5.0.1** (official tarball, workflow me cache hota hai taaki har run me dobara download na ho). CPU rendering fast rakhne ke liye scene me raytracing off hai aur samples default 12 hain.
+- **Blender pinned hai: 5.0.1** (official tarball, workflow me cache hota hai taaki har run me dobara download na ho). Scene me raytracing off hai (upar Ultra Quality section dekho) aur samples default 32 hain.
 - **Compatibility note (outro script):** `scripts/render_subscribe_outro.py` original skill ka hai, bina badle rakha hai. Ye `scene.eevee.use_raytracing = True` set karta hai aur engine naam `BLENDER_EEVEE` use karta hai — Blender 5.0 me agar in properties ke naam/values alag hue to outro step fail ho sakta hai. Aisa ho to sirf usi script me chhota compatibility fix lagega; baaki pipeline (TTS, scene, mux) usse alag hai aur chalta rahega. Apni `scene.py` in dono cheezon ko try/except ke saath safely handle karti hai.
 - Final `.mp4` git me commit nahi hoti (`build/` gitignore me hai) — video hamesha Actions artifact se milegi, 14 din tak available.
 

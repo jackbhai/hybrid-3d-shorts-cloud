@@ -524,6 +524,9 @@ def build_outro_scene(
         scene.render.engine = "BLENDER_EEVEE_NEXT"
     except Exception:
         scene.render.engine = "BLENDER_EEVEE"
+    # NOTE: this 16 is only a build-time default — main() overwrites it with
+    # scene.eevee.taa_render_samples = args.samples (--samples, workflow
+    # passes 32 in the ultra profile) right after build_outro_scene returns.
     scene.eevee.taa_render_samples = 16
     try:
         scene.eevee.use_raytracing = True
