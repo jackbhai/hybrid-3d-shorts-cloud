@@ -6,3 +6,4 @@ Status sirf teen: `pending` (scaffold ready, render baki), `rendering` (Actions 
 | Date | Idea | Slug | Status |
 |---|---|---|---|
 | 2026-12-09 | How a click pen locks and unlocks (sample project) | sample_click_pen | done |
+| 2026-12-09 | Maa ka Tiffin — emotional moral story | maa_ka_tiffin | pending |
