@@ -432,34 +432,64 @@ def cut_front_half(obj):
 
 
 # --------------------------------------------------------------------------
-# The "Maa ka Tiffin" story diorama.  Primitive-built low-poly characters
-# (flat colours, consistent across beats) on a small stage platform:
-# Boy + 2 Friends + Teacher in a classroom corner, Mother by a warm window
-# (home corner), and the steel TIFFIN BOX as the hero prop on the desk.
+# The "Maa ka Tiffin" story diorama — v2 MAX-REALISM rebuild.
+# Characters are fully constructed people (legs+shoes, tapered torso, neck,
+# attached head with hair/eyes/nose/ears, shoulder-pivot arms with forearms
+# and hands) built by the reusable make_person() rig. Two dressed sets share
+# the stage: a CLASSROOM (blackboard, clock, window, extra desks, globe,
+# book stacks) on the +X side and a HOME corner (charpai, clay pot, stove,
+# thalis, hanging cloth, warm window) on the -X side; the camera frames each
+# set separately per beat. The steel TIFFIN stays the hero prop, now with
+# rim rings, a standing handle and animated steam in Beats 3-4.
 # Model root sits at z=+0.20 above the stage floor (same rig as the pen).
 # --------------------------------------------------------------------------
 
 def build_model(stage_root):
     model = add_empty("StoryModel", stage_root, location=(0.0, 0.0, 0.20))
     FEET = -1.41  # top surface of the diorama platform (local z)
+    GROUND = FEET + 0.02  # plank tops — characters stand here
 
     mats = {
-        "skin_a": principled_mat("SkinA", (0.96, 0.76, 0.58), roughness=0.6, sheen=0.2),
-        "skin_b": principled_mat("SkinB", (0.84, 0.60, 0.42), roughness=0.6, sheen=0.2),
-        "boy": principled_mat("BoyShirt", (0.15, 0.35, 0.85), roughness=0.55, sheen=0.3),
-        "pants": principled_mat("Pants", (0.10, 0.11, 0.20), roughness=0.6),
-        "friend1": principled_mat("Friend1Shirt", (0.15, 0.62, 0.30), roughness=0.55, sheen=0.3),
-        "friend2": principled_mat("Friend2Shirt", (0.92, 0.36, 0.14), roughness=0.55, sheen=0.3),
-        "teacher": principled_mat("TeacherDress", (0.52, 0.14, 0.26), roughness=0.55, sheen=0.3),
-        "saree": principled_mat("MotherSaree", (0.86, 0.26, 0.46), roughness=0.5, sheen=0.4),
-        "steel": principled_mat("TiffinSteel", (0.78, 0.82, 0.88), roughness=0.24, metallic=1.0,
+        "skin_a": principled_mat("SkinA", (0.93, 0.70, 0.52), roughness=0.55, sheen=0.25),
+        "skin_b": principled_mat("SkinB", (0.80, 0.55, 0.38), roughness=0.55, sheen=0.25),
+        "skin_c": principled_mat("SkinC", (0.68, 0.44, 0.29), roughness=0.55, sheen=0.25),
+        "hair": principled_mat("Hair", (0.13, 0.08, 0.05), roughness=0.55),
+        "dark": principled_mat("FaceDark", (0.05, 0.04, 0.04), roughness=0.4),
+        "boy": principled_mat("BoyShirt", (0.15, 0.35, 0.85), roughness=0.8, sheen=0.2),
+        "pants": principled_mat("Pants", (0.12, 0.14, 0.30), roughness=0.85),
+        "pants_b": principled_mat("PantsB", (0.25, 0.18, 0.12), roughness=0.85),
+        "shoe": principled_mat("Shoes", (0.08, 0.06, 0.06), roughness=0.5),
+        "bag": principled_mat("SchoolBag", (0.75, 0.16, 0.14), roughness=0.8),
+        "friend1": principled_mat("Friend1Shirt", (0.15, 0.58, 0.28), roughness=0.8, sheen=0.2),
+        "friend2": principled_mat("Friend2Shirt", (0.92, 0.38, 0.13), roughness=0.8, sheen=0.2),
+        "teacher": principled_mat("TeacherDress", (0.50, 0.13, 0.25), roughness=0.8, sheen=0.2),
+        "saree": principled_mat("MotherSaree", (0.84, 0.24, 0.44), roughness=0.75, sheen=0.35),
+        "dupatta": principled_mat("MotherDupatta", (0.93, 0.48, 0.62), roughness=0.75, sheen=0.35),
+        "gold": principled_mat("BangleGold", (0.85, 0.62, 0.20), roughness=0.32, metallic=0.9),
+        "steel": principled_mat("TiffinSteel", (0.78, 0.82, 0.88), roughness=0.22, metallic=1.0,
                                 coat_weight=0.6, coat_roughness=0.2,
                                 emission=(1.0, 0.62, 0.22), emission_strength=0.0),
-        "roti": principled_mat("Roti", (0.92, 0.78, 0.55), roughness=0.8),
+        "roti": principled_mat("Roti", (0.92, 0.78, 0.55), roughness=0.85),
         "wood": principled_mat("DeskWood", (0.45, 0.30, 0.17), roughness=0.8),
+        "wood_dark": principled_mat("WoodDark", (0.32, 0.20, 0.11), roughness=0.85),
         "platform": principled_mat("Platform", (0.36, 0.24, 0.15), roughness=0.9),
-        "plate": principled_mat("EmptyPlate", (0.55, 0.58, 0.62), roughness=0.4, metallic=0.8),
+        "plank_a": principled_mat("PlankA", (0.52, 0.36, 0.20), roughness=0.85),
+        "plank_b": principled_mat("PlankB", (0.47, 0.31, 0.17), roughness=0.85),
+        "plank_c": principled_mat("PlankC", (0.56, 0.40, 0.23), roughness=0.85),
+        "plate": principled_mat("SteelPlate", (0.55, 0.58, 0.62), roughness=0.35, metallic=0.85),
         "frame": principled_mat("WindowFrame", (0.25, 0.16, 0.10), roughness=0.8),
+        "board": principled_mat("Blackboard", (0.09, 0.21, 0.15), roughness=0.92),
+        "chalk": principled_mat("ChalkLine", (0.82, 0.86, 0.84), roughness=0.9),
+        "terra": principled_mat("ClayPot", (0.60, 0.29, 0.17), roughness=0.9),
+        "stove": principled_mat("StoveIron", (0.10, 0.10, 0.11), roughness=0.6, metallic=0.4),
+        "cloth": principled_mat("HangCloth", (0.78, 0.42, 0.16), roughness=0.9, sheen=0.3),
+        "cloth_b": principled_mat("HangClothB", (0.30, 0.45, 0.62), roughness=0.9, sheen=0.3),
+        "page": principled_mat("BookPages", (0.93, 0.89, 0.79), roughness=0.85),
+        "cover_a": principled_mat("BookCoverA", (0.18, 0.28, 0.62), roughness=0.7),
+        "cover_b": principled_mat("BookCoverB", (0.62, 0.20, 0.16), roughness=0.7),
+        "globe": principled_mat("GlobeOcean", (0.20, 0.42, 0.66), roughness=0.45,
+                                coat_weight=0.5, coat_roughness=0.25),
+        "steam": principled_mat("Steam", (0.95, 0.97, 1.0), roughness=1.0, alpha=0.35),
     }
 
     def _mesh(name, parent, mat):
@@ -467,62 +497,172 @@ def build_model(stage_root):
         set_smooth(obj)
         return obj
 
-    def figure(name, x, y, scale, shirt_mat, skin_mat, saree=False):
-        """Simple stylized figure: legs+torso (or a saree cone), hanging
-        arms, sphere head. Feet stand at FEET; group origin is at the feet
-        so location keyframes slide the whole character."""
-        g = add_empty(name, model, location=(x, y, FEET))
-        if saree:
-            bpy.ops.mesh.primitive_cone_add(
-                vertices=24, radius1=0.34 * scale, radius2=0.12 * scale,
-                depth=0.98 * scale, location=(0.0, 0.0, 0.49 * scale))
-            _mesh(name + "Saree", g, shirt_mat)
-            bpy.ops.mesh.primitive_cylinder_add(
-                vertices=20, radius=0.145 * scale, depth=0.34 * scale,
-                location=(0.0, 0.0, 1.08 * scale))
-            _mesh(name + "Blouse", g, shirt_mat)
-            head_z = 1.42 * scale
-        else:
-            bpy.ops.mesh.primitive_cylinder_add(
-                vertices=20, radius=0.125 * scale, depth=0.36 * scale,
-                location=(0.0, 0.0, 0.18 * scale))
-            _mesh(name + "Legs", g, mats["pants"])
-            bpy.ops.mesh.primitive_cylinder_add(
-                vertices=24, radius=0.165 * scale, depth=0.56 * scale,
-                location=(0.0, 0.0, 0.64 * scale))
-            _mesh(name + "Torso", g, shirt_mat)
-            head_z = 1.10 * scale
-        for side in (-1.0, 1.0):
-            bpy.ops.mesh.primitive_cylinder_add(
-                vertices=12, radius=0.045 * scale, depth=0.44 * scale,
-                location=(side * 0.225 * scale, 0.0, 0.66 * scale))
-            arm = _mesh(name + ("ArmL" if side < 0 else "ArmR"), g, shirt_mat)
-            arm.rotation_euler.y = side * 0.10
-        bpy.ops.mesh.primitive_uv_sphere_add(
-            segments=20, ring_count=12, radius=0.15 * scale,
-            location=(0.0, 0.0, head_z))
-        _mesh(name + "Head", g, skin_mat)
-        return g
+    def _box(name, parent, mat, loc, scale):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+        obj = add_mesh(name, parent, mat)
+        obj.scale = scale
+        return obj
 
-    # --- Stage platform the diorama stands on -------------------------------
+    def _cyl(name, parent, mat, loc, radius, depth, vertices=20):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius,
+                                            depth=depth, location=loc)
+        return _mesh(name, parent, mat)
+
+    def _cone(name, parent, mat, loc, r_bottom, r_top, depth, vertices=24):
+        bpy.ops.mesh.primitive_cone_add(vertices=vertices, radius1=r_bottom,
+                                        radius2=r_top, depth=depth, location=loc)
+        return _mesh(name, parent, mat)
+
+    def _sph(name, parent, mat, loc, radius, scale=None):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12,
+                                             radius=radius, location=loc)
+        obj = _mesh(name, parent, mat)
+        if scale is not None:
+            obj.scale = scale
+        return obj
+
+    # ----------------------------------------------------------------------
+    # make_person — a fully constructed stylized-realistic figure.
+    # Canonical adult height 1.60 units; everything scales by s = height/1.6.
+    # Returns the group plus the arm pivot groups (keyframe their
+    # rotation_euler.x to raise/extend the arms) and head, for animation.
+    # ----------------------------------------------------------------------
+    def make_person(name, x, y, height, skin_mat, shirt_mat, pants_mat,
+                    saree=False, bun=False):
+        s = height / 1.60
+        g = add_empty(name, model, location=(x, y, GROUND))
+
+        if saree:
+            # Flared saree skirt instead of legs, blouse torso above it.
+            _cone(name + "Skirt", g, shirt_mat, (0.0, 0.0, 0.44 * s), 0.31 * s, 0.155 * s, 0.88 * s)
+            _cone(name + "Torso", g, shirt_mat, (0.0, 0.0, 1.06 * s), 0.175 * s, 0.145 * s, 0.42 * s)
+            # Dupatta: a soft sash draped diagonally across the torso front.
+            dup = _box(name + "Dupatta", g, mats["dupatta"],
+                       (0.0, -0.155 * s, 1.07 * s), (0.46 * s, 0.035 * s, 0.13 * s))
+            dup.rotation_euler.z = math.radians(38)
+            dup.rotation_euler.x = math.radians(-8)
+        else:
+            for side in (-1.0, 1.0):
+                tag = "L" if side < 0 else "R"
+                _cone(name + "Leg" + tag, g, pants_mat,
+                      (side * 0.09 * s, 0.0, 0.44 * s), 0.068 * s, 0.052 * s, 0.74 * s)
+                shoe = _box(name + "Shoe" + tag, g, mats["shoe"],
+                            (side * 0.09 * s, -0.035 * s, 0.035 * s),
+                            (0.105 * s, 0.24 * s, 0.07 * s))
+                shoe.rotation_euler.x = math.radians(2)
+            _cone(name + "Torso", g, shirt_mat, (0.0, 0.0, 1.05 * s), 0.185 * s, 0.150 * s, 0.52 * s)
+
+        # Neck + ATTACHED head (head bottom overlaps the neck top — the v1
+        # floating-ball look is gone), hair cap, face features.
+        _cyl(name + "Neck", g, skin_mat, (0.0, 0.0, 1.345 * s), 0.048 * s, 0.10 * s, vertices=12)
+        head = _sph(name + "Head", g, skin_mat, (0.0, 0.0, 1.475 * s), 0.155 * s,
+                    scale=(0.92, 0.97, 1.06))
+        hair = _sph(name + "Hair", g, mats["hair"], (0.0, 0.038 * s, 1.525 * s), 0.160 * s,
+                    scale=(0.95, 0.99, 1.0))
+        if bun:
+            _sph(name + "Bun", g, mats["hair"], (0.0, 0.135 * s, 1.56 * s), 0.062 * s)
+        for side in (-1.0, 1.0):
+            tag = "L" if side < 0 else "R"
+            _sph(name + "Eye" + tag, g, mats["dark"],
+                 (side * 0.056 * s, -0.140 * s, 1.50 * s), 0.017 * s)
+            ear = _sph(name + "Ear" + tag, g, skin_mat,
+                       (side * 0.146 * s, 0.0, 1.465 * s), 0.032 * s)
+            ear.scale = (0.45, 0.8, 1.0)
+        _sph(name + "Nose", g, skin_mat, (0.0, -0.152 * s, 1.445 * s), 0.021 * s)
+
+        # Arms: shoulder-pivot group -> upper arm -> elbow group -> forearm
+        # + hand. Rotating the shoulder group swings the whole arm.
+        arms = {}
+        for side in (-1.0, 1.0):
+            tag = "L" if side < 0 else "R"
+            shoulder = add_empty(name + "Arm" + tag, g,
+                                 location=(side * 0.205 * s, 0.0, 1.235 * s))
+            shoulder.rotation_euler.z = -side * 0.10  # hang slightly outward
+            _cyl(name + "UpperArm" + tag, shoulder, shirt_mat,
+                 (0.0, 0.0, -0.145 * s), 0.046 * s, 0.29 * s, vertices=12)
+            elbow = add_empty(name + "Fore" + tag, shoulder, location=(0.0, 0.0, -0.29 * s))
+            elbow.rotation_euler.x = -0.12  # gentle natural bend
+            _cyl(name + "Forearm" + tag, elbow, skin_mat,
+                 (0.0, 0.0, -0.125 * s), 0.040 * s, 0.25 * s, vertices=12)
+            _sph(name + "Hand" + tag, elbow, skin_mat, (0.0, 0.0, -0.285 * s), 0.050 * s,
+                 scale=(0.85, 0.9, 1.15))
+            arms[tag] = (shoulder, elbow)
+        return {"group": g, "head": head, "hair": hair,
+                "arm_l": arms["L"][0], "fore_l": arms["L"][1],
+                "arm_r": arms["R"][0], "fore_r": arms["R"][1], "s": s}
+
+    # --- Stage platform + wood-plank floor ----------------------------------
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.15, FEET - 0.08))
     platform = add_mesh("Platform", model, mats["platform"])
     platform.scale = (4.4, 2.8, 0.16)
+    plank_mats = (mats["plank_a"], mats["plank_b"], mats["plank_c"], mats["plank_b"])
+    for i in range(6):
+        _box(f"Plank{i}", model, plank_mats[i % 4],
+             (0.0, -1.13 + i * 0.465, FEET + 0.01), (4.4, 0.44, 0.02))
 
-    # --- Classroom desk (boy's tiffin sits on it) -----------------------------
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-0.40, -0.62, FEET + 0.465))
-    desk_top = add_mesh("DeskTop", model, mats["wood"])
-    desk_top.scale = (1.5, 0.5, 0.07)
-    for lx in (-1.05, 0.25):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(lx, -0.62, FEET + 0.215))
-        leg = add_mesh("DeskLeg", model, mats["wood"])
-        leg.scale = (0.07, 0.44, 0.43)
-    # A bench behind the friends.
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.85, 0.42, FEET + 0.20))
-    bench = add_mesh("Bench", model, mats["wood"])
-    bench.scale = (1.5, 0.42, 0.40)
+    # ======================================================================
+    # CLASSROOM SET (+X side)
+    # ======================================================================
+    # Blackboard with wooden frame + faint chalk lines on the back wall.
+    _box("Blackboard", model, mats["board"], (0.45, 1.06, 0.18), (2.0, 0.06, 1.08))
+    for bx, bz, sx, sz in ((0.45, 0.755, 2.08, 0.07), (0.45, -0.395, 2.08, 0.07),
+                           (-0.585, 0.18, 0.07, 1.22), (1.485, 0.18, 0.07, 1.22)):
+        _box("BoardFrame", model, mats["wood_dark"], (bx, 1.05, bz), (sx, 0.09, sz))
+    for i, (cz, cw, cr) in enumerate(((0.42, 0.85, 1.5), (0.22, 1.15, -1.0), (0.02, 0.65, 2.0))):
+        line = _box(f"ChalkLine{i}", model, mats["chalk"],
+                    (-0.05 + i * 0.12, 1.018, cz), (cw, 0.012, 0.016))
+        line.rotation_euler.y = math.radians(cr)
+    # Wall clock above the board: rim, face, two hands.
+    clock_face = _cyl("ClockFace", model, mats["page"], (0.45, 1.04, 0.94), 0.135, 0.03)
+    clock_face.rotation_euler.x = math.radians(90)
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.135, minor_radius=0.016,
+                                     major_segments=28, minor_segments=8,
+                                     location=(0.45, 1.02, 0.94))
+    rim_obj = add_mesh("ClockRim", model, mats["wood_dark"])
+    rim_obj.rotation_euler.x = math.radians(90)  # ring flat against the wall (XZ plane)
+    hand1 = _box("ClockHandH", model, mats["dark"], (0.475, 1.015, 0.965), (0.075, 0.014, 0.016))
+    hand1.rotation_euler.y = math.radians(-90)
+    hand2 = _box("ClockHandM", model, mats["dark"], (0.435, 1.015, 0.985), (0.105, 0.014, 0.013))
+    hand2.rotation_euler.y = math.radians(15)
+    # Classroom window (left of the board): frame, cross bars, pale glow pane.
+    win_cool = emission_mat("ClassWindowGlow", (0.82, 0.90, 1.0), 1.1)
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-0.92, 1.10, 0.32))
+    pane = add_mesh("ClassWindowPane", model, win_cool)
+    pane.rotation_euler.x = math.radians(90)
+    pane.scale = (0.78, 0.98, 1.0)
+    for fx, fz, sx, sz in ((-0.92, 0.83, 0.86, 0.06), (-0.92, -0.19, 0.86, 0.06),
+                           (-1.33, 0.32, 0.06, 1.08), (-0.51, 0.32, 0.06, 1.08),
+                           (-0.92, 0.32, 0.80, 0.045), (-0.92, 0.32, 0.045, 1.0)):
+        _box("ClassWindowBar", model, mats["frame"], (fx, 1.08, fz), (sx, 0.05, sz))
 
-    # --- Home corner: window frame + warm emissive pane behind Mother -------
+    # Main desk (boy's tiffin sits on it) — v1 geometry, shifted to x=+0.30.
+    _box("DeskTop", model, mats["wood"], (0.30, -0.55, FEET + 0.465), (1.5, 0.5, 0.07))
+    for lx in (-0.35, 0.95):
+        _box("DeskLeg", model, mats["wood"], (lx, -0.55, FEET + 0.215), (0.07, 0.44, 0.43))
+    # Two more student desks + benches behind, for classroom depth.
+    for dx in (-0.30, 1.02):
+        _box("DeskTopB", model, mats["wood"], (dx, 0.52, FEET + 0.42), (1.05, 0.42, 0.06))
+        for lx in (dx - 0.45, dx + 0.45):
+            _box("DeskLegB", model, mats["wood_dark"], (lx, 0.52, FEET + 0.195), (0.06, 0.36, 0.39))
+        _box("BenchB", model, mats["wood_dark"], (dx, 0.86, FEET + 0.19), (1.05, 0.30, 0.38))
+    # Teacher's desk: globe + a stack of three books on top.
+    _box("TeacherDeskTop", model, mats["wood_dark"], (1.58, 0.66, FEET + 0.44), (0.95, 0.48, 0.06))
+    for lx in (1.18, 1.98):
+        _box("TeacherDeskLeg", model, mats["wood_dark"], (lx, 0.66, FEET + 0.205), (0.06, 0.40, 0.41))
+    _cyl("GlobeStand", model, mats["wood_dark"], (1.38, 0.60, FEET + 0.53), 0.055, 0.12)
+    globe = _sph("Globe", model, mats["globe"], (1.38, 0.60, FEET + 0.70), 0.115)
+    globe.rotation_euler.z = math.radians(18)
+    for i, cov in enumerate((mats["cover_a"], mats["cover_b"], mats["cover_a"])):
+        bk = _box(f"StackBook{i}", model, cov, (1.80, 0.70, FEET + 0.50 + i * 0.052),
+                  (0.30, 0.22, 0.048))
+        bk.rotation_euler.z = math.radians(i * 9 - 6)
+        _box(f"StackPages{i}", model, mats["page"], (1.80, 0.685, FEET + 0.50 + i * 0.052),
+             (0.285, 0.205, 0.036))
+
+    # ======================================================================
+    # HOME SET (-X side)
+    # ======================================================================
+    # Warm window (v1): emissive pane + frame bars behind the charpai.
     win_glow = emission_mat("WindowGlow", (1.0, 0.74, 0.42), 1.6)
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-1.30, 1.56, 0.30))
     pane = add_mesh("WindowPane", model, win_glow)
@@ -531,58 +671,122 @@ def build_model(stage_root):
     for fx, fy, fz, sx, sy in ((-1.30, 1.52, 0.92, 1.06, 0.07), (-1.30, 1.52, -0.32, 1.06, 0.07),
                                (-1.79, 1.52, 0.30, 0.07, 1.31), (-0.81, 1.52, 0.30, 0.07, 1.31),
                                (-1.30, 1.52, 0.30, 1.00, 0.05)):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(fx, fy, fz))
-        bar = add_mesh("WindowBar", model, mats["frame"])
-        bar.scale = (sx, 0.05, sy)
+        _box("WindowBar", model, mats["frame"], (fx, fy, fz), (sx, 0.05, sy))
+    # Charpai: frame, four legs, woven top of alternating strips.
+    _box("CharpaiTop", model, mats["wood_dark"], (-1.42, 0.62, FEET + 0.30), (1.15, 0.58, 0.05))
+    for cx in (-1.92, -0.92):
+        for cy in (0.40, 0.84):
+            _cyl("CharpaiLeg", model, mats["wood_dark"], (cx, cy, FEET + 0.14), 0.035, 0.28)
+    for i in range(5):
+        _box(f"CharpaiWeave{i}", model, mats["cloth"] if i % 2 == 0 else mats["cloth_b"],
+             (-1.42, 0.40 + i * 0.11, FEET + 0.335), (1.10, 0.075, 0.018))
+    # Clay pot + small stove + hanging cloth.
+    _sph("ClayPot", model, mats["terra"], (-1.74, 0.08, FEET + 0.15), 0.145,
+         scale=(1.0, 1.0, 0.88))
+    _cyl("ClayPotNeck", model, mats["terra"], (-1.74, 0.08, FEET + 0.29), 0.075, 0.07)
+    _cyl("Stove", model, mats["stove"], (-0.58, 0.68, FEET + 0.10), 0.155, 0.20)
+    _cyl("StoveTop", model, mats["dark"], (-0.58, 0.68, FEET + 0.215), 0.11, 0.03)
+    for i in range(3):  # hanging cloth: three gently angled segments
+        seg = _box(f"HangCloth{i}", model, mats["cloth"] if i % 2 == 0 else mats["cloth_b"],
+                   (-1.86, 0.94, 0.52 - i * 0.24), (0.46, 0.03, 0.23))
+        seg.rotation_euler.y = math.radians(4 - i * 5)
+    # Home table (the tiffin lands here in Beat 3) + thali WITH roti on it.
+    _box("HomeTableTop", model, mats["wood"], (-1.05, -0.35, FEET + 0.415), (0.62, 0.46, 0.05))
+    for lx in (-1.30, -0.80):
+        for ly in (-0.52, -0.18):
+            _box("HomeTableLeg", model, mats["wood_dark"], (lx, ly, FEET + 0.195), (0.05, 0.05, 0.39))
+    _cyl("ThaliRoti", model, mats["plate"], (-0.84, -0.33, FEET + 0.45), 0.115, 0.018, vertices=28)
+    roti2 = _cyl("ThaliRotiFood", model, mats["roti"], (-0.84, -0.33, FEET + 0.465), 0.088, 0.016,
+                 vertices=24)
+    roti2.scale = (1.0, 0.92, 1.0)
+    # Mother's EMPTY thali on a low stool beside her — the truth of Beat 3.
+    _box("PlateStool", model, mats["wood_dark"], (-0.66, 0.24, FEET + 0.12), (0.34, 0.34, 0.24))
+    _cyl("EmptyPlate", model, mats["plate"], (-0.66, 0.24, FEET + 0.255), 0.145, 0.02, vertices=28)
 
-    # --- Mother's empty plate on a small stand (the truth, Beat 3) ----------
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-0.80, 0.55, FEET + 0.18))
-    stand = add_mesh("PlateStand", model, mats["wood"])
-    stand.scale = (0.36, 0.36, 0.36)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.15, depth=0.025,
-                                        location=(-0.80, 0.55, FEET + 0.375))
-    _mesh("EmptyPlate", model, mats["plate"])
+    # --- Characters ---------------------------------------------------------
+    boy_p = make_person("Boy", 0.30, -0.02, 1.35, mats["skin_a"], mats["boy"], mats["pants"])
+    # School bag on the boy's back (rounded box + flap) — classroom identity.
+    bag = _box("SchoolBag", boy_p["group"], mats["bag"], (0.0, 0.175, 1.00), (0.36, 0.15, 0.44))
+    try:
+        bev = bag.modifiers.new("BagRound", "BEVEL")
+        bev.width = 0.035
+        bev.segments = 2
+    except Exception:
+        pass
+    _box("SchoolBagFlap", boy_p["group"], mats["cover_b"], (0.0, 0.245, 1.10), (0.30, 0.03, 0.22))
+    friend1_p = make_person("Friend1", -0.38, -0.16, 1.32, mats["skin_b"], mats["friend1"],
+                            mats["pants_b"])
+    friend2_p = make_person("Friend2", 0.95, -0.14, 1.30, mats["skin_a"], mats["friend2"],
+                            mats["pants"])
+    teacher_p = make_person("Teacher", 2.15, 0.30, 1.62, mats["skin_b"], mats["teacher"],
+                            mats["teacher"])
+    # Book held in the teacher's right hand: cover + pages, parented to the
+    # forearm so it follows the arm; her forearm stays bent (held pose).
+    teacher_p["fore_r"].rotation_euler.x = -0.95
+    book = _box("TeacherBook", teacher_p["fore_r"], mats["cover_a"],
+                (0.0, -0.055, -0.30), (0.235, 0.045, 0.315))
+    book.rotation_euler.x = math.radians(-90)
+    _box("TeacherBookPages", teacher_p["fore_r"], mats["page"],
+         (0.0, -0.048, -0.30), (0.215, 0.030, 0.295)).rotation_euler.x = math.radians(-90)
+    mother_p = make_person("Mother", -1.05, 0.02, 1.58, mats["skin_c"], mats["saree"],
+                           mats["saree"], saree=True, bun=True)
+    # Gold bangles on Mother's wrists (small torus on each forearm).
+    for tag, fore in (("L", mother_p["fore_l"]), ("R", mother_p["fore_r"])):
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.048, minor_radius=0.011,
+                                         major_segments=16, minor_segments=6,
+                                         location=(0.0, 0.0, -0.20))
+        add_mesh("Bangle" + tag, fore, mats["gold"])
 
-    # --- Characters -----------------------------------------------------------
-    boy = figure("Boy", -0.55, -0.10, 0.92, mats["boy"], mats["skin_a"])
-    friend1 = figure("Friend1", 0.55, -0.35, 0.92, mats["friend1"], mats["skin_b"])
-    friend2 = figure("Friend2", 1.08, 0.10, 0.88, mats["friend2"], mats["skin_a"])
-    teacher = figure("Teacher", 1.98, 0.45, 1.16, mats["teacher"], mats["skin_b"])
-    mother = figure("Mother", -1.30, 0.50, 0.86, mats["saree"], mats["skin_b"], saree=True)
-
-    # --- TIFFIN BOX (hero prop) on the desk -----------------------------------
-    tiffin = add_empty("TiffinBox", model, location=(-0.40, -0.62, FEET + 0.53))
-    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.17, depth=0.11,
-                                        location=(0.0, 0.0, 0.055))
-    _mesh("TiffinBase", tiffin, mats["steel"])
-    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.15, depth=0.10,
-                                        location=(0.0, 0.0, 0.16))
-    _mesh("TiffinTier", tiffin, mats["steel"])
-    # The single roti inside — revealed when the lid opens in Beat 1.
-    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.12, depth=0.02,
-                                        location=(0.0, 0.0, 0.115))
-    _mesh("SingleRoti", tiffin, mats["roti"])
+    # --- TIFFIN BOX (hero prop) on the classroom desk -------------------------
+    tiffin = add_empty("TiffinBox", model, location=(0.30, -0.55, FEET + 0.50))
+    _cyl("TiffinBase", tiffin, mats["steel"], (0.0, 0.0, 0.055), 0.17, 0.11, vertices=36)
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.168, minor_radius=0.011,
+                                     major_segments=36, minor_segments=8,
+                                     location=(0.0, 0.0, 0.108))
+    add_mesh("TiffinRimBase", tiffin, mats["steel"])
+    _cyl("TiffinTier", tiffin, mats["steel"], (0.0, 0.0, 0.158), 0.152, 0.095, vertices=36)
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.150, minor_radius=0.010,
+                                     major_segments=36, minor_segments=8,
+                                     location=(0.0, 0.0, 0.203))
+    add_mesh("TiffinRimTier", tiffin, mats["steel"])
+    # The single roti inside the top tier — revealed when the lid opens.
+    roti = _cyl("SingleRoti", tiffin, mats["roti"], (0.0, 0.0, 0.196), 0.118, 0.016, vertices=28)
+    roti.scale = (1.0, 0.93, 1.0)
     # Lid on a hinge group at its -X edge so it swings open like a real lid.
-    lid = add_empty("TiffinLid", tiffin, location=(-0.17, 0.0, 0.215))
-    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.16, depth=0.035,
-                                        location=(0.17, 0.0, 0.018))
-    _mesh("TiffinLidMesh", lid, mats["steel"])
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=0.035,
-                                         location=(0.17, 0.0, 0.055))
-    _mesh("TiffinKnob", lid, mats["steel"])
+    lid = add_empty("TiffinLid", tiffin, location=(-0.16, 0.0, 0.212))
+    _cyl("TiffinLidMesh", lid, mats["steel"], (0.16, 0.0, 0.016), 0.158, 0.032, vertices=36)
+    _sph("TiffinKnob", lid, mats["steel"], (0.16, 0.0, 0.048), 0.034)
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.052, minor_radius=0.011,
+                                     major_segments=20, minor_segments=8,
+                                     location=(0.16, 0.0, 0.052))
+    handle = add_mesh("TiffinHandle", lid, mats["steel"])
+    handle.rotation_euler.y = math.radians(90)
+    # Steam wisps (Beats 3-4): soft translucent spheres above the open tiffin.
+    steam = add_empty("SteamGroup", tiffin, location=(0.0, 0.0, 0.22))
+    steam_balls = []
+    for i, (sx, sy, sz, sr) in enumerate(((0.035, 0.0, 0.07, 0.036), (-0.04, 0.025, 0.13, 0.048),
+                                          (0.005, -0.03, 0.20, 0.040))):
+        steam_balls.append(_sph(f"Steam{i}", steam, mats["steam"], (sx, sy, sz), sr))
 
     return {
         "model": model,
-        "boy": boy,
-        "friend1": friend1,
-        "friend2": friend2,
-        "teacher": teacher,
-        "mother": mother,
+        "boy": boy_p["group"],
+        "friend1": friend1_p["group"],
+        "friend2": friend2_p["group"],
+        "teacher": teacher_p["group"],
+        "mother": mother_p["group"],
+        "boy_arm_r": boy_p["arm_r"],
+        "boy_arm_l": boy_p["arm_l"],
+        "mother_arm_r": mother_p["arm_r"],
+        "mother_arm_l": mother_p["arm_l"],
         "tiffin": tiffin,
         "tiffin_lid": lid,
         "tiffin_mat": mats["steel"],
+        "tiffin_desk_pos": (0.30, -0.55, FEET + 0.50),
+        "tiffin_home_pos": (-1.17, -0.35, FEET + 0.44),
+        "steam": steam,
+        "steam_balls": steam_balls,
     }
-
 
 # --------------------------------------------------------------------------
 # Scene assembly + animation
@@ -727,7 +931,15 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     # keyframed per beat.
     focus_target = bpy.data.objects.new("DOFFocus", None)
     bpy.context.collection.objects.link(focus_target)
-    focus_target.location = (-0.40, -0.60, -0.65)
+    focus_target.location = (0.30, -0.55, -0.60)
+    focus_target.keyframe_insert("location", frame=1)
+    focus_target.keyframe_insert("location", frame=max(2, c3 - 1))
+    focus_target.location = (-1.17, -0.35, -0.68)
+    focus_target.keyframe_insert("location", frame=c3)
+    focus_target.keyframe_insert("location", frame=max(c3 + 1, c4 - 1))
+    focus_target.location = (0.30, -0.55, -0.60)
+    focus_target.keyframe_insert("location", frame=c4)
+    focus_target.keyframe_insert("location", frame=total_frames)
     try:
         cam_data.dof.use_dof = True
         cam_data.dof.focus_object = focus_target
@@ -862,12 +1074,20 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
         bar.keyframe_insert("hide_render", frame=max(sweep_start, c2 - 1))
 
     # --- Story animation, locked to cuts -------------------------------------
+    # v2 cinematic camera: every beat is its own shot — position AND target
+    # are keyframed, with hard 1-frame jumps at the cuts (film-style cuts).
+    # Framing math (lens 44, portrait AUTO fit -> vertical FOV =
+    # 2*atan(18/44) = 44.5°, tan(half) = 0.4098): visible height at distance
+    # d is 2*d*0.4098. Teacher (1.62) at ~3.3 -> 60% of frame height;
+    # Mother (1.58) at ~2.95 -> 65%; group shot at ~3.55 -> 57%; the boy
+    # (1.35) at ~3.0 -> 55%. Subjects finally fill the frame.
     boy = parts["boy"]
     friend1 = parts["friend1"]
     friend2 = parts["friend2"]
     teacher = parts["teacher"]
     mother = parts["mother"]
     lid = parts["tiffin_lid"]
+    tiffin = parts["tiffin"]
     tiffin_bsdf = parts["tiffin_mat"].node_tree.nodes["Principled BSDF"]
     tglow = tiffin_bsdf.inputs["Emission Strength"]
 
@@ -880,10 +1100,22 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
         obj.location.y = y
         obj.keyframe_insert("location", frame=frame)
 
-    # Beat 1: camera push-in; the tiffin lid swings open mid-beat (the
-    # almost-empty tiffin with its single roti is revealed); friends lean in.
-    key_loc(cam, 1, y=-4.60)
-    key_loc(cam, c2, y=-4.22)
+    def key_cam(frame, pos, tgt):
+        cam.location = pos
+        cam.keyframe_insert("location", frame=frame)
+        cam_target.location = tgt
+        cam_target.keyframe_insert("location", frame=frame)
+
+    def key_arm_x(obj, frame, rx):
+        obj.rotation_euler.x = rx
+        obj.keyframe_insert("rotation_euler", frame=frame)
+
+    # === Segment 1 (frames 1..c2): hook plane — camera locked on the hook
+    # framing (the plane's own scale does the Ken Burns push-in).
+    key_cam(1, (0.0, -4.60, 0.10), (0.0, 0.0, 0.10))
+    key_cam(max(2, c2 - 1), (0.0, -4.60, 0.10), (0.0, 0.0, 0.10))
+    # The tiffin lid swings open during this segment (v1 timing kept); it
+    # stays open for the whole story — the single roti is the reveal.
     open_start = 1 + max(2, int((c2 - 1) * 0.45))
     lid.rotation_euler.y = 0.0
     lid.keyframe_insert("rotation_euler", frame=1)
@@ -891,32 +1123,62 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     lid.rotation_euler.y = -1.85
     lid.keyframe_insert("rotation_euler", frame=max(open_start + 2, c2 - 2))
     lid.keyframe_insert("rotation_euler", frame=c2)
+
+    # === Segment 2 (c2..c3) — CLASSROOM medium shot: boy + open tiffin
+    # centre-frame, friends lean in, then the camera pans right as the
+    # teacher slides fully into frame.
+    key_cam(c2, (0.28, -3.30, -0.28), (0.30, -0.05, -0.55))
+    gather2 = c2 + max(2, int((c3 - c2) * 0.6))
+    key_cam(gather2, (0.60, -3.28, -0.20), (0.64, 0.05, -0.55))
+    key_cam(c3, (0.60, -3.28, -0.20), (0.64, 0.05, -0.55))
     for fr in (friend1, friend2):
         fr.rotation_euler.y = 0.0
-        fr.keyframe_insert("rotation_euler", frame=1)
-        fr.rotation_euler.y = -0.10  # heads tip toward the boy (-X side)
         fr.keyframe_insert("rotation_euler", frame=c2)
+        fr.rotation_euler.y = -0.10  # lean toward the boy
+        fr.keyframe_insert("rotation_euler", frame=c2 + max(2, int((c3 - c2) * 0.3)))
+    # The boy's right arm reaches toward the open tiffin.
+    key_arm_x(parts["boy_arm_r"], c2, 0.0)
+    key_arm_x(parts["boy_arm_r"], c2 + max(2, int((c3 - c2) * 0.35)), -0.85)
+    key_arm_x(parts["boy_arm_r"], c3, -0.85)
+    key_arm_x(parts["boy_arm_l"], c2, 0.0)
+    key_arm_x(parts["boy_arm_l"], c2 + max(2, int((c3 - c2) * 0.35)), -0.30)
+    key_arm_x(parts["boy_arm_l"], c3, -0.30)
+    # Friends shuffle closer; teacher enters from the right edge.
+    key_x(friend1, c2, -0.38)
+    key_x(friend1, gather2, 0.02)
+    key_x(friend1, c3, 0.02)
+    key_x(friend2, c2, 0.95)
+    key_x(friend2, gather2, 0.72)
+    key_x(friend2, c3, 0.72)
+    key_x(teacher, c2, 2.15)
+    key_x(teacher, gather2, 1.38)
+    key_x(teacher, c3, 1.38)
 
-    # Beat 2: friends shuffle closer to the boy; the teacher slides in
-    # from the right edge of the frame.
-    gather2 = c2 + max(2, int((c3 - c2) * 0.6))
-    key_x(friend1, c2, 0.55)
-    key_x(friend1, gather2, 0.32)
-    key_x(friend1, c3, 0.32)
-    key_x(friend2, c2, 1.08)
-    key_x(friend2, gather2, 0.74)
-    key_x(friend2, c3, 0.74)
-    key_x(teacher, c2, 1.98)
-    key_x(teacher, gather2, 1.40)
-    key_x(teacher, c3, 1.40)
-
-    # Beat 3: the truth at home — Mother steps forward, the warm fill light
-    # rises, and the tiffin takes a soft warm glow. Her empty plate waits
-    # beside her the whole time (static prop, no keyframes needed).
+    # === Segment 3 (c3..c4) — HOME warm medium shot: Mother steps forward
+    # and extends BOTH arms, presenting the tiffin (which cuts to the home
+    # table at c3); the warm fill rises; steam starts rising.
+    key_cam(c3, (-1.02, -3.02, -0.18), (-1.04, 0.02, -0.52))
     home_mid = c3 + max(2, int((c4 - c3) * 0.55))
-    key_pos(mother, c3, -1.30, 0.50)
-    key_pos(mother, home_mid, -1.00, 0.16)
-    key_pos(mother, c4, -1.00, 0.16)
+    key_cam(home_mid, (-0.98, -2.88, -0.14), (-1.04, 0.02, -0.52))  # gentle drift in
+    key_cam(c4, (-0.98, -2.88, -0.14), (-1.04, 0.02, -0.52))
+    key_pos(mother, c3, -1.05, 0.02)
+    key_pos(mother, home_mid, -1.02, -0.16)
+    key_pos(mother, c4, -1.02, -0.16)
+    for arm in (parts["mother_arm_r"], parts["mother_arm_l"]):
+        key_arm_x(arm, c3, 0.0)
+        key_arm_x(arm, home_mid, -1.02)  # both hands offer the tiffin forward
+        key_arm_x(arm, c4, -1.02)
+    # Tiffin: desk (beats 1-2) -> home table (beat 3) -> desk (beat 4),
+    # jumping exactly on the cut frames like a film edit.
+    desk_pos = parts["tiffin_desk_pos"]
+    home_pos = parts["tiffin_home_pos"]
+    tiffin.location = desk_pos
+    tiffin.keyframe_insert("location", frame=max(1, c3 - 1))
+    tiffin.location = home_pos
+    tiffin.keyframe_insert("location", frame=c3)
+    tiffin.keyframe_insert("location", frame=max(c3 + 1, c4 - 1))
+    tiffin.location = desk_pos
+    tiffin.keyframe_insert("location", frame=c4)
     try:
         fill_data.energy = 45.0
         fill_data.keyframe_insert("energy", frame=c3)
@@ -932,26 +1194,46 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     tglow.default_value = 0.5
     tglow.keyframe_insert("default_value", frame=c4)
 
-    # Beat 4: everyone gathers around the boy, the tiffin glows warm, and
-    # the camera gently pulls back for the moral.
+    # Steam: hidden until the home beat, then a soft rising loop (rise over
+    # ~16 frames, 1-frame reset) for the rest of the video.
+    steam = parts["steam"]
+    key_vis(steam, 1, True)
+    key_vis(steam, c2, True)
+    key_vis(steam, max(2, c3 - 1), True)
+    key_vis(steam, c3, False)
+    for i, ball in enumerate(parts["steam_balls"]):
+        base_z = ball.location.z
+        f = c3 + i * 6
+        while f < last - 18:
+            ball.location.z = base_z
+            ball.keyframe_insert("location", frame=f)
+            ball.location.z = base_z + 0.26
+            ball.keyframe_insert("location", frame=f + 16)
+            ball.location.z = base_z
+            ball.keyframe_insert("location", frame=f + 17)
+            f += 26
+
+    # === Segment 4 (c4..end) — CLASSROOM group shot: everyone gathers
+    # around the boy, the tiffin glows warm, camera eases back a touch —
+    # subjects still fill the frame for the moral.
+    key_cam(c4, (0.42, -3.55, -0.05), (0.44, 0.0, -0.55))
+    key_cam(last, (0.42, -3.78, -0.02), (0.44, 0.0, -0.55))
     gather4 = c4 + max(2, int((last - c4) * 0.5))
-    key_x(friend1, c4, 0.32)
-    key_x(friend1, gather4, 0.14)
-    key_x(friend1, last, 0.14)
-    key_x(friend2, c4, 0.74)
-    key_x(friend2, gather4, 0.54)
-    key_x(friend2, last, 0.54)
-    key_x(teacher, c4, 1.40)
-    key_x(teacher, gather4, 1.04)
-    key_x(teacher, last, 1.04)
+    key_x(friend1, c4, 0.02)
+    key_x(friend1, gather4, 0.10)
+    key_x(friend1, last, 0.10)
+    key_x(friend2, c4, 0.72)
+    key_x(friend2, gather4, 0.62)
+    key_x(friend2, last, 0.62)
+    key_x(teacher, c4, 1.38)
+    key_x(teacher, gather4, 1.12)
+    key_x(teacher, last, 1.12)
     tglow.default_value = 0.5
     tglow.keyframe_insert("default_value", frame=c4)
     tglow.default_value = 2.4  # inside the 2.0-3.5 AgX-safe emission clamp
     tglow.keyframe_insert("default_value", frame=gather4)
     tglow.default_value = 1.4
     tglow.keyframe_insert("default_value", frame=last)
-    key_loc(cam, c4, y=-4.22)
-    key_loc(cam, last, y=-4.85)
 
     # --- Idle float: the diorama group breathes (±0.5° tilt + tiny bob)
     # across Beats 2-4 so no held frame ever looks frozen.
