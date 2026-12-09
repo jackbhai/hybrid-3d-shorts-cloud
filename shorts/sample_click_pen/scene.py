@@ -805,39 +805,7 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
 
     parts = build_model(stage_root)
 
-    # Brand nameplate (diegetic 3D text, stencil emission 0.32).
-    brand = (cfg.get("brand") or {}).get("name") or "PRANSHU FILMS"
-    text_data = bpy.data.curves.new("Nameplate", type="FONT")
-    text_data.body = brand
-    text_data.align_x = "CENTER"
-    text_data.align_y = "CENTER"
-    text_data.size = 0.24
-    text_data.extrude = 0.02
-    nameplate = bpy.data.objects.new("BrandNameplate", text_data)
-    bpy.context.collection.objects.link(nameplate)
-    # v7: nameplate moves below the pen (was at Y=0.90, hidden behind the
-    # old floor-wall). Z=-1.58 keeps it clear of the extended RefillTip
-    # (Z ≈ -1.29 in Beat 4) and above the floor (Z=-1.85).
-    nameplate.location = (0.0, 0.25, -1.58)
-    nameplate.rotation_euler.x = math.radians(90)  # face the camera (-Y)
-    nameplate.data.materials.append(
-        principled_mat("NameplateMat", (0.85, 0.90, 1.0), roughness=0.4,
-                       emission=(0.55, 0.70, 1.0), emission_strength=0.32))
-    nameplate.parent = stage_root
-
-    # Dark bevelled backing plate on the +Y side of the text (away from the
-    # camera) so PRANSHU FILMS reads crisply against the bright grid.
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.33, -1.58))
-    dark_plate = add_mesh("DarkPlate", stage_root,
-                          principled_mat("DarkPlateMat", (0.02, 0.03, 0.06),
-                                         roughness=0.6))
-    dark_plate.scale = (2.30, 0.06, 0.42)
-    try:
-        bevel = dark_plate.modifiers.new(name="PlateBevel", type="BEVEL")
-        bevel.width = 0.03
-        bevel.segments = 2
-    except Exception:
-        pass
+    # (Brand nameplate removed — user decision 2026-12-09: no name frame.)
 
     # --- Visibility choreography --------------------------------------------
     # Hook visible for Beat 1 only; stage visible from c2 onward.
