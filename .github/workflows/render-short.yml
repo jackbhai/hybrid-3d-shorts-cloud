@@ -68,6 +68,8 @@ env:
   BLENDER_DIR: /opt/blender
   BLENDER_TARBALL: blender-5.0.1-linux-x64.tar.xz
   BLENDER_URL: https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz
+  # Live progress notifications (ntfy app) — topic repo variable se badal sakte ho
+  NTFY_TOPIC: ${{ vars.NTFY_TOPIC || 'hybrid3d-jackbhai-r7k2' }}
 
 jobs:
   # ------------------------------------------------------------------ prep
@@ -223,6 +225,11 @@ jobs:
           retention-days: 14
 
   # ----------------------------------------------------------- render-chunk
+      - name: Notify progress — prep done (ntfy)
+        if: always()
+        run: |
+          curl -s -H "Title: 3D Short: prep done (15%)" -d "Project ${{ env.PROJECT }} — voice, previews, scene taiyaar. Ab 13 runners frames banayenge. Live: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+
   render-chunk:
     name: Render frames ${{ matrix.start }}-${{ matrix.end }}
     needs: prep
@@ -346,6 +353,11 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
+
+      - name: Notify progress — chunk done (ntfy)
+        if: always()
+        run: |
+          curl -s -H "Title: 3D Short: ek chunk taiyaar" -d "Frames ${{ matrix.start }}-${{ matrix.end }} ban gaye (status: ${{ job.status }}). Live: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
 
   # ------------------------------------------------------------------ outro
   # Outro chunks ke SAATH parallel chalta hai (sirf prep chahiye) — finish
@@ -535,3 +547,12 @@ jobs:
             build/${{ env.PROJECT }}/audio/*_beats.json
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Notify — video taiyaar (ntfy)
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            curl -s -H "Title: 3D Short taiyaar (100%)" -H "Priority: high" -d "Project ${{ env.PROJECT }} ki video ban gayi. Download (Artifacts): https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+          else
+            curl -s -H "Title: 3D Short run fail" -H "Priority: high" -d "Project ${{ env.PROJECT }} ka run fail hua. Details: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" "https://ntfy.sh/${{ env.NTFY_TOPIC }}" || true
+          fi
