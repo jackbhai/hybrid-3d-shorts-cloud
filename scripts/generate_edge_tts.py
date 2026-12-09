@@ -68,6 +68,22 @@ def run(cmd, **kwargs):
         )
     return proc
 
+def run_edge_tts(cmd, attempts=4):
+    """Edge TTS kabhi-kabhi ConnectionClosedBeforeAudio (1006) se girta hai —
+    Microsoft service ki temporary ghalti/rate-limit. Backoff ke saath retry."""
+    import time
+    last = None
+    for a in range(1, attempts + 1):
+        try:
+            return run(cmd)
+        except RuntimeError as exc:
+            last = exc
+            if a < attempts:
+                wait = 5 * (3 ** (a - 1))
+                print(f"edge-tts attempt {a} failed, {wait}s baad retry...")
+                time.sleep(wait)
+    raise last
+
 
 def require(tool):
     path = shutil.which(tool)
@@ -124,7 +140,7 @@ def main():
 
         # 1) Synthesize this beat with Edge TTS (needs network; fails loudly).
         try:
-            run([sys.executable, "-m", "edge_tts",
+            run_edge_tts([sys.executable, "-m", "edge_tts",
                  "--voice", voice, "--text", text,
                  "--write-media", mp3_path])
         except RuntimeError as exc:
@@ -186,7 +202,7 @@ def main():
         cta_mp3 = os.path.join(work_dir, "cta.mp3")
         cta_wav = os.path.join(work_dir, "cta.wav")
         try:
-            run([sys.executable, "-m", "edge_tts",
+            run_edge_tts([sys.executable, "-m", "edge_tts",
                  "--voice", voice, "--text", cta_line,
                  "--write-media", cta_mp3])
         except RuntimeError as exc:
