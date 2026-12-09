@@ -1,8 +1,9 @@
 name: Render Short (Cloud Blender)
 
 # 100% cloud rendering, v4: 13 PARALLEL runners x 2 Blender processes.
-#   prep         -> Edge-TTS narration + beats metadata + 5 previews,
-#                   and splits main_frames into 13 frame-range chunks.
+#   prep         -> Edge-TTS narration + beats metadata + 5 previews
+#                   (samples 8), pre-built scene.blend export (v5), and
+#                   splits main_frames into 13 frame-range chunks.
 #   render-chunk -> 13 matrix jobs, each running TWO Blender processes in
 #                   parallel (half chunk each) = 26 render streams at once.
 #   outro        -> renders the 3D subscribe outro in PARALLEL with the
@@ -11,6 +12,12 @@ name: Render Short (Cloud Blender)
 #                   the 1080x1920 30fps MP4, then motion-interpolates it
 #                   to a smooth 60fps final deliverable (fps_boost input).
 # Total render time is roughly the old single-job time / 26.
+# v5 max-speed: prep also exports a pre-built scene.blend — chunk runners
+# render it directly with the Blender CLI (no Python scene-build per chunk);
+# samples default 48 + OIDN denoise in the compositor (~100-sample look at
+# half the time); artifacts upload with compression-level 0 (PNG frames are
+# already compressed — zip CPU was wasting minutes). Render stays 30fps,
+# final output stays 60fps via interpolation. 24fps NAHI.
 # Nothing runs on your phone except tapping "Run workflow" and downloading
 # the finished artifact.
 
@@ -23,15 +30,16 @@ on:
         default: "sample_click_pen"
         type: string
       samples:
-        description: "EEVEE render samples (higher = cleaner, slower)"
+        description: "EEVEE render samples (48 + OIDN denoise ~ 100 jaisa saaf, aadha time; max quality ke liye 100)"
         required: true
-        default: "100"
+        default: "48"
         type: choice
         options:
           - "8"
           - "12"
           - "16"
           - "32"
+          - "48"
           - "64"
           - "100"
       fps_boost:
@@ -53,7 +61,7 @@ permissions:
 env:
   # Manual runs use the chosen project; push runs always use the sample.
   PROJECT: ${{ inputs.project || 'sample_click_pen' }}
-  SAMPLES: ${{ inputs.samples || '100' }}
+  SAMPLES: ${{ inputs.samples || '48' }}
   # Push runs have no inputs -> default to boosted 60fps deliverable.
   FPS_BOOST: ${{ inputs.fps_boost || 'true' }}
   BLENDER_VERSION: "5.0.1"
@@ -148,6 +156,23 @@ jobs:
             --atempo 1.0
 
       - name: Render 5 diagnostic previews
+        # v5: previews hamesha samples 8 par — sirf framing check ke liye
+        # hain, full samples par inka koi fayda nahi, sirf time kharch tha.
+        run: |
+          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+            --python "shorts/$PROJECT/scene.py" -- \
+            --config "shorts/$PROJECT/config.json" \
+            --beats "build/$PROJECT/audio/edge_beats.json" \
+            --meta "build/$PROJECT/audio/${{ steps.paths.outputs.name }}_beats.json" \
+            --hook "shorts/$PROJECT/real_hook.png" \
+            --out "build/$PROJECT/frames_main" \
+            --samples 8 \
+            --preview-only
+
+      - name: Export pre-built scene.blend (v5 chunk startup cache)
+        # Scene EK BAAR yahi banta hai (samples workflow input se baked-in).
+        # 13 chunk runners is .blend ko seedha Blender CLI se render karte
+        # hain — har chunk ka Python scene-build time (~1-2 min) khatm.
         run: |
           xvfb-run --auto-servernum blender --background --python-exit-code 1 \
             --python "shorts/$PROJECT/scene.py" -- \
@@ -157,7 +182,9 @@ jobs:
             --hook "shorts/$PROJECT/real_hook.png" \
             --out "build/$PROJECT/frames_main" \
             --samples "$SAMPLES" \
-            --preview-only
+            --adaptive-samples \
+            --export-blend "build/$PROJECT/scene.blend"
+          test -s "build/$PROJECT/scene.blend"
 
       - name: Compute 13-way chunk matrix from main_frames
         id: chunks
@@ -181,7 +208,7 @@ jobs:
               fh.write(f"main_frames={total}\n")
           PY
 
-      - name: Upload prep artifact (audio + previews)
+      - name: Upload prep artifact (audio + previews + scene.blend)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -189,7 +216,10 @@ jobs:
           path: |
             build/${{ env.PROJECT }}/audio
             build/${{ env.PROJECT }}/frames_main/previews
+            build/${{ env.PROJECT }}/scene.blend
           if-no-files-found: warn
+          # v5: store-only — PNG/WAV pehle se compressed hain, zip CPU bekaar.
+          compression-level: 0
           retention-days: 14
 
   # ----------------------------------------------------------- render-chunk
@@ -253,26 +283,41 @@ jobs:
         # ubuntu-24.04 standard runner = 4 vCPU. Ek Blender process saare
         # cores use nahi karta, isliye chunk ko 2 hisso me baant kar DO
         # Blender processes EK SAATH chalate hain (same frames dir, alag
-        # frame ranges). Dono ke exit codes `wait` se pakde jate hain —
-        # koi ek fail ho to pura step fail.
+        # frame ranges, -t 2 threads each). Dono ke exit codes `wait` se
+        # pakde jate hain — koi ek fail ho to pura step fail.
+        # v5: primary path = prep ka pre-built scene.blend, seedha Blender
+        # CLI se (koi Python scene-build nahi). Agar .blend artifact me na
+        # mile to purana scene.py wala rasta fallback ke roop me chalta hai.
         run: |
           START="${{ matrix.start }}"
           END="${{ matrix.end }}"
           COUNT=$(( END - START + 1 ))
           HALF=$(( COUNT / 2 ))
           MID=$(( START + HALF - 1 ))
-          render_range() {
-            xvfb-run --auto-servernum blender --background --python-exit-code 1 \
-              --python "shorts/$PROJECT/scene.py" -- \
-              --config "shorts/$PROJECT/config.json" \
-              --beats "build/$PROJECT/audio/edge_beats.json" \
-              --meta "build/$PROJECT/audio/${{ needs.prep.outputs.name }}_beats.json" \
-              --hook "shorts/$PROJECT/real_hook.png" \
-              --out "build/$PROJECT/frames_main" \
-              --samples "$SAMPLES" \
-              --frame-start "$1" \
-              --frame-end "$2"
-          }
+          mkdir -p "build/$PROJECT/frames_main"
+          if [ -f "build/$PROJECT/scene.blend" ]; then
+            echo "Pre-built scene.blend mila — direct CLI render (no scene build)."
+            render_range() {
+              xvfb-run --auto-servernum blender -b "build/$PROJECT/scene.blend" \
+                -t 2 \
+                -o "build/$PROJECT/frames_main/frame_####" \
+                -s "$1" -e "$2" -a
+            }
+          else
+            echo "WARNING: scene.blend missing — scene.py fallback (slow path)." >&2
+            render_range() {
+              xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+                --python "shorts/$PROJECT/scene.py" -- \
+                --config "shorts/$PROJECT/config.json" \
+                --beats "build/$PROJECT/audio/edge_beats.json" \
+                --meta "build/$PROJECT/audio/${{ needs.prep.outputs.name }}_beats.json" \
+                --hook "shorts/$PROJECT/real_hook.png" \
+                --out "build/$PROJECT/frames_main" \
+                --samples "$SAMPLES" \
+                --frame-start "$1" \
+                --frame-end "$2"
+            }
+          fi
           if [ "$COUNT" -le 1 ]; then
             echo "Single-frame chunk $START-$END"
             render_range "$START" "$END"
@@ -299,6 +344,7 @@ jobs:
           name: frames-chunk-${{ matrix.start }}-${{ matrix.end }}
           path: build/${{ env.PROJECT }}/frames_main/frame_*.png
           if-no-files-found: warn
+          compression-level: 0
           retention-days: 14
 
   # ------------------------------------------------------------------ outro
@@ -373,6 +419,7 @@ jobs:
           name: outro-${{ env.PROJECT }}
           path: build/${{ env.PROJECT }}/frames_outro
           if-no-files-found: warn
+          compression-level: 0
           retention-days: 14
 
   # ----------------------------------------------------------------- finish
@@ -452,10 +499,14 @@ jobs:
         # Render 30fps hi rehta hai (skill spec); ye step har 30fps frame ke
         # beech motion-interpolated frame bana kar playback smooth karta hai.
         # Blender ka koi extra time nahi lagta — sirf ffmpeg ke kuch minute.
+        # v5: usi chain me pehle halka temporal denoise (hqdn3d) — samples 48
+        # ke bache-khuchi noise ko time-axis par saaf karta hai.
+        # NOTE: fps_boost=false ho to ye step skip hota hai aur muxed 30fps
+        # file bilkul untouched deliver hoti hai (koi re-encode nahi).
         run: |
           NAME="$(jq -r '.name' "shorts/$PROJECT/config.json")"
           ffmpeg -y -i "build/$PROJECT/${NAME}_final.mp4" \
-            -vf "minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1" \
+            -vf "hqdn3d=1.2:1.2:5:5,minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1" \
             -c:v libx264 -preset slow -crf 16 -c:a copy \
             "build/$PROJECT/${NAME}_final_60fps.mp4"
 

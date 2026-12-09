@@ -38,6 +38,15 @@ Frame/cut logic:
 
 The pen model lives in build_model() so a new project can copy this file and
 swap only that function (plus config.json + real_hook.png).
+
+v5 max-speed additions:
+  * --export-blend <path>: build the scene ONCE in the prep job, save a
+    .blend, and let every chunk runner render it directly with the Blender
+    CLI (-s/-e frame ranges) — no per-chunk Python scene-build time.
+  * --adaptive-samples: accepted for workflow compatibility. True per-beat
+    samples are impossible in a single EEVEE pass (taa_render_samples is
+    scene-global), so quality at the lower v5 default (48) is recovered by
+    the OIDN Denoise compositor node instead — see build_compositor().
 """
 
 import argparse
@@ -60,7 +69,10 @@ def parse_args():
     p.add_argument("--meta", default="", help="<name>_beats.json from synthesize_voice.py (main_frames)")
     p.add_argument("--hook", required=True, help="real_hook.png (1080x1920)")
     p.add_argument("--out", required=True, help="Output directory for frame_%04d.png")
-    p.add_argument("--samples", type=int, default=100, help="EEVEE TAA render samples (ultra-high default 100; CLI overrides)")
+    p.add_argument("--samples", type=int, default=48, help="EEVEE TAA render samples (v5 default 48 + OIDN denoise ~ 100 ki safaai; CLI overrides)")
+    p.add_argument("--export-blend", default="", help="v5: build the scene, save it to this .blend path, exit WITHOUT rendering")
+    p.add_argument("--adaptive-samples", action="store_true",
+                   help="v5: workflow flag — per-beat samples EEVEE me possible nahi (scene-global setting); quality OIDN denoise se aati hai")
     p.add_argument("--preview-only", action="store_true", help="Render only the 5 diagnostic previews")
     p.add_argument("--frame-start", type=int, default=None,
                    help="v3 parallel chunks: render only frames from this absolute frame number")
@@ -203,16 +215,54 @@ def apply_animation_polish():
 
 
 def build_compositor(scene):
-    """Small post pass: Render Layers -> Glare (Fog Glow bloom) -> gentle
-    Color Balance lift -> Composite + Viewer.
+    """Post pass: Render Layers -> OIDN Denoise (v5) -> Glare (Fog Glow
+    bloom) -> gentle Color Balance lift -> Composite + Viewer.
+
+    The Denoise node is why v5 can render at samples 48 and still look
+    ~100-clean: OIDN uses the Normal + Diffuse Color passes to remove TAA
+    noise at a fraction of the render cost. Every denoise step is guarded —
+    if the node or passes are unavailable on this Blender build, the chain
+    falls back to Render Layers -> Glare exactly as in v4, never a crash.
 
     Blender 5.0 moved the compositor to scene.compositing_node_group while
     older versions use scene.use_nodes + scene.node_tree. Try the new API,
     fall back to the legacy one, and NEVER crash the render over post FX.
     """
+    # Passes the Denoise node feeds on (Normal for geometry edges, DiffCol
+    # as albedo). Guarded: if a name differs, _populate's denoise block
+    # fails soft and the render continues without denoise.
+    try:
+        vl = scene.view_layers[0]
+        vl.use_pass_normal = True
+        vl.use_pass_diffuse_color = True
+    except Exception as exc:
+        print(f"Compositor: denoise passes not enabled ({exc}); denoise may be skipped.")
+
     def _populate(nt):
         nodes, links = nt.nodes, nt.links
         rl = nodes.new("CompositorNodeRLayers")
+        denoise = None
+        dn = None
+        try:
+            dn = nodes.new("CompositorNodeDenoise")
+            for prop, val in (("prefilter", "ACCURATE"),):
+                try:
+                    setattr(dn, prop, val)
+                except Exception:
+                    pass
+            _set_input(dn, "Prefilter", "Accurate")  # 5.x socket-style API
+            links.new(rl.outputs["Image"], dn.inputs["Image"])
+            links.new(rl.outputs["Normal"], dn.inputs["Normal"])
+            links.new(rl.outputs["DiffCol"], dn.inputs["Albedo"])
+            denoise = dn
+            print("Compositor: OIDN Denoise node active (samples 48 ~ 100 safaai).")
+        except Exception as exc:
+            print(f"Compositor: Denoise unavailable ({exc}); continuing without it.")
+            if dn is not None:
+                try:
+                    nodes.remove(dn)
+                except Exception:
+                    pass
         glare = nodes.new("CompositorNodeGlare")
         # Legacy API exposes these as properties; 5.x uses input sockets.
         for prop, val in (("glare_type", "FOG_GLOW"), ("quality", "MEDIUM"),
@@ -232,7 +282,7 @@ def build_compositor(scene):
             pass
         comp = nodes.new("CompositorNodeComposite")
         viewer = nodes.new("CompositorNodeViewer")
-        links.new(rl.outputs["Image"], glare.inputs["Image"])
+        links.new((denoise if denoise is not None else rl).outputs["Image"], glare.inputs["Image"])
         links.new(glare.outputs["Image"], balance.inputs["Image"])
         links.new(balance.outputs["Image"], comp.inputs["Image"])
         links.new(balance.outputs["Image"], viewer.inputs["Image"])
@@ -875,9 +925,27 @@ def main():
     args = parse_args()
     cfg, cuts, total_frames = resolve_timing(args)
     print(f"Cuts: {cuts} | total main frames: {total_frames} | samples: {args.samples}")
+    if args.adaptive_samples:
+        # Honest note: EEVEE's taa_render_samples is a single scene-global
+        # value, so true per-beat sample counts would need separate passes
+        # per beat (slow, complex). v5 instead renders everything at the
+        # --samples value and lets the OIDN Denoise compositor node recover
+        # the cleanliness — same dikhaai result, aadhe se kam time.
+        print("Adaptive samples: ON (single-pass samples + OIDN denoise; per-beat samples EEVEE me possible nahi).")
 
     scene = build_scene(cfg, cuts, total_frames, args.hook, args.samples)
     os.makedirs(args.out, exist_ok=True)
+
+    if args.export_blend:
+        # v5 blend cache: prep job builds the scene ONCE and saves it; the
+        # 13 chunk runners then render this .blend directly via the Blender
+        # CLI (blender -b scene.blend -o ... -s/-e <range> -a), skipping the
+        # full Python scene build in every chunk job.
+        blend_path = os.path.abspath(args.export_blend)
+        os.makedirs(os.path.dirname(blend_path), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+        print(f"Exported pre-built scene: {blend_path} (no render in this mode)")
+        return
 
     if args.preview_only:
         c2, c3, c4 = cuts[1], cuts[2], cuts[3]

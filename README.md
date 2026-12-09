@@ -21,11 +21,13 @@ Job 1: prep (1 runner)
    config.json (beats)
    ├─► generate_edge_tts.py ─► base_voice.wav (48kHz mono) + edge_beats.json (EXACT cuts)
    ├─► synthesize_voice.py --base-wav ─► voice_with_outro.wav + <name>_beats.json (main_frames)
-   ├─► Blender scene.py ─► 5 previews
+   ├─► Blender scene.py ─► 5 previews (samples 8, sirf framing check)
+   ├─► scene.py --export-blend ─► scene.blend (poora scene EK baar, ready-to-render)
    └─► main_frames ko 13 frame-range chunks me auto-split (matrix)
 
 Job 2: render-chunk (13 runners, EK SAATH parallel)
-   └─► har runner scene.py --frame-start/--frame-end se apna chunk render karta hai
+   └─► har runner scene.blend ko seedha Blender CLI se render karta hai
+       (blender -b scene.blend -s/-e <apna range> -a) — scene dobara build NAHI hota
        aur chunk ko bhi 2 hisso me baant kar 2 Blender processes ek saath chalata hai
 
 Job 2b: outro (1 runner, chunks ke SAATH parallel)
@@ -34,7 +36,7 @@ Job 2b: outro (1 runner, chunks ke SAATH parallel)
 Job 3: finish (1 runner)
    ├─► saare chunks + outro merge + har frame (1..main_frames) verify
    ├─► mux_short.sh ─► <name>_final.mp4  (1080x1920, 30fps, yuv420p)
-   └─► ffmpeg minterpolate ─► <name>_final_60fps.mp4  (60fps, FINAL deliverable)
+   └─► ffmpeg hqdn3d + minterpolate ─► <name>_final_60fps.mp4  (60fps, FINAL deliverable)
                               │
                               └─► Actions Artifact (14 din tak download ready)
 ```
@@ -49,6 +51,15 @@ Job 3: finish (1 runner)
 - **PNG fast-save:** frames PNG (lossless) hi bante hain, lekin compression `15` (low) set hai — CPU par frame save karna tez ho jata hai, quality par zero fark.
 - **Outro parallel job:** subscribe outro ab finish ke waqt nahi banta — ek alag job chunks ke **saath-saath** render karke artifact ready rakh deta hai, finish bas download karke mux karta hai.
 - **60fps deliverable:** render hamesha **30fps** par hota hai (skill ki spec yahi hai). Final step me ffmpeg ka `minterpolate` har frame ke beech motion-interpolated frame bana kar **60fps** version deta hai — playback bilkul smooth, aur Blender ka ek minute bhi extra nahi lagta. Sachi baat: ye beech wale frames **interpolated (ffmpeg ke andaze se bane)** hain, asli rendered 60fps nahi — lekin dekhne me fark karna mushkil hai. Workflow chalate waqt `fps_boost` ko `false` kar do to sirf 30fps file hi deliverable rahegi.
+
+## v5 — Max Speed (blend cache, denoise, zero-compress artifacts)
+
+- **Pre-built `scene.blend` (sabse badi bachat):** pehle har chunk runner pehle poora scene Python se build karta tha (~1–2 min per runner, ×13). Ab prep job scene **ek baar** bana kar `scene.blend` export kar deta hai, aur har runner use seedha Blender CLI (`-s/-e` frame range) se render karta hai — chunk ka startup time lagbhag khatm.
+- **Samples 100 → 48 + OIDN denoise:** compositor me ab **Denoise node** (Normal + Diffuse passes ke saath) Glare se pehle lagta hai, aur finish me halka `hqdn3d` temporal denoise bhi hai. Isliye workflow ka samples default ab **48** hai — dikhaai safaai ~100 samples ke barabar, render time **aadhe se kam**. Max quality chahiye to workflow chalate waqt samples input me **100** chun sakte ho, option waisa ka waisa hai.
+- **Per-beat samples kyun nahi:** EEVEE me `taa_render_samples` poore scene ke liye ek hi value hoti hai — har beat ke alag samples ke liye alag-alag passes lagte, jo ulta dheema padta. Isliye `--adaptive-samples` ka matlab yaha hai: ek hi pass + denoise se quality sambhalna.
+- **Artifact uploads `compression-level: 0`:** PNG frames pehle se compressed hote hain — unhe zip karne me har upload par CPU minute barbaad ho rahe the. Ab artifacts store-only jate hain, upload/download dono tez.
+- **Previews samples 8 par:** preview sirf framing/clipping check ke liye hai — full samples par preview banana bekaar ka time tha.
+- **FPS waisa ka waisa:** render **30fps** hi hai aur final deliverable interpolation se **60fps** — **24fps NAHI**, user ne saaf mana kiya tha.
 
 ## Repo structure
 
