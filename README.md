@@ -22,20 +22,33 @@ Job 1: prep (1 runner)
    ├─► generate_edge_tts.py ─► base_voice.wav (48kHz mono) + edge_beats.json (EXACT cuts)
    ├─► synthesize_voice.py --base-wav ─► voice_with_outro.wav + <name>_beats.json (main_frames)
    ├─► Blender scene.py ─► 5 previews
-   └─► main_frames ko 12 frame-range chunks me auto-split (matrix)
+   └─► main_frames ko 13 frame-range chunks me auto-split (matrix)
 
-Job 2: render-chunk (12 runners, EK SAATH parallel)
+Job 2: render-chunk (13 runners, EK SAATH parallel)
    └─► har runner scene.py --frame-start/--frame-end se apna chunk render karta hai
+       aur chunk ko bhi 2 hisso me baant kar 2 Blender processes ek saath chalata hai
+
+Job 2b: outro (1 runner, chunks ke SAATH parallel)
+   └─► render_subscribe_outro.py ─► outro frames (106) — finish ka intezaar khatm
 
 Job 3: finish (1 runner)
-   ├─► saare chunks merge + har frame (1..main_frames) verify
-   ├─► render_subscribe_outro.py ─► outro frames (106)
-   └─► mux_short.sh ─► <name>_final.mp4  (1080x1920, 30fps, yuv420p)
+   ├─► saare chunks + outro merge + har frame (1..main_frames) verify
+   ├─► mux_short.sh ─► <name>_final.mp4  (1080x1920, 30fps, yuv420p)
+   └─► ffmpeg minterpolate ─► <name>_final_60fps.mp4  (60fps, FINAL deliverable)
                               │
                               └─► Actions Artifact (14 din tak download ready)
 ```
 
-**v3 — 12 parallel runners:** main render ab ek runner par nahi, **12 runners par ek saath** hota hai — har runner kul frames ka 1/12 hissa banata hai, isliye render time lagbhag **12 guna kam** (÷12). Chunks `main_frames` se khud-ba-khud bante hain, kuch set nahi karna. GitHub Free plan par **20 jobs ek saath** chal sakte hain — 12 us limit ke andar hai, aur public repo me standard runners **free** hain.
+**v3 — 13 parallel runners:** main render ab ek runner par nahi, **13 runners par ek saath** hota hai — har runner kul frames ka 1/13 hissa banata hai, isliye render time lagbhag **13 guna kam** (÷13). Chunks `main_frames` se khud-ba-khud bante hain, kuch set nahi karna. GitHub Free plan par **20 jobs ek saath** chal sakte hain — 13 us limit ke andar hai, aur public repo me standard runners **free** hain.
+
+## v4 — Speed + Quality (13 runners × 2 processes, 60fps, samples 100)
+
+- **Samples default ab 100** (ultra-high) — scene, previews aur outro, teeno par same input se 100 samples lagte hain; final 60fps encode bhi `preset slow, crf 16` par hota hai. Imaandaar baat: EEVEE me **~64 ke upar samples ka visual fark bahut halka** hota hai — 100 ek quality-max chunav hai. Time samples ke hisaab se badhta hai, par **26 parallel streams** use sambhal lete hain.
+- **13 runners** (pehle 12 the) — chunk matrix ab 13 hisso me bant-ta hai.
+- **Har runner par 2 Blender processes ek saath:** ubuntu runner ke 4 vCPU ek Blender process pura use nahi kar pata, isliye har runner apna chunk aadha-aadha karke **2 processes parallel** chalata hai. Kul milakar **13 × 2 = 26 render streams** ek saath. Hisab: 959 frames ka chunk ~74 frames ka hota hai, 2 streams par ~37 frames per process — wall-clock aur ghata.
+- **PNG fast-save:** frames PNG (lossless) hi bante hain, lekin compression `15` (low) set hai — CPU par frame save karna tez ho jata hai, quality par zero fark.
+- **Outro parallel job:** subscribe outro ab finish ke waqt nahi banta — ek alag job chunks ke **saath-saath** render karke artifact ready rakh deta hai, finish bas download karke mux karta hai.
+- **60fps deliverable:** render hamesha **30fps** par hota hai (skill ki spec yahi hai). Final step me ffmpeg ka `minterpolate` har frame ke beech motion-interpolated frame bana kar **60fps** version deta hai — playback bilkul smooth, aur Blender ka ek minute bhi extra nahi lagta. Sachi baat: ye beech wale frames **interpolated (ffmpeg ke andaze se bane)** hain, asli rendered 60fps nahi — lekin dekhne me fark karna mushkil hai. Workflow chalate waqt `fps_boost` ko `false` kar do to sirf 30fps file hi deliverable rahegi.
 
 ## Repo structure
 
@@ -62,7 +75,7 @@ Job 3: finish (1 runner)
 **Tumhe GitHub par kuch setup nahi karna** — repo push hote hi workflow ready hai. Bas video banane ke liye:
 
 1. Phone browser me repo kholo → **Actions** tab → left side **"Render Short (Cloud Blender)"**.
-2. **Run workflow** button → `project` me folder ka naam (default `sample_click_pen`), `samples` = `32` (ultra default; fast chahiye to `8`/`12`, sabse saaf chahiye to `64`) → **Run workflow**.
+2. **Run workflow** button → `project` me folder ka naam (default `sample_click_pen`), `samples` = `100` (ultra-high default; fast chahiye to `8`/`12`/`32`) → **Run workflow**.
 3. Run chalna shuru — audio banna, Blender previews, main frames, outro, mux — sab cloud par. (Ya phir `shorts/**` me koi push ho to run apne aap bhi start ho jaata hai, sample project ke saath.)
 4. Run khatm (green ✓) → run page ke neeche **Artifacts** section → **`short-sample_click_pen`** download karo.
 5. Zip ke andar milegi: **final `.mp4`**, 5 preview PNGs, aur beats JSON files. Zip phone me extract karke video seedha gallery/YouTube app se use karo.
@@ -90,7 +103,7 @@ Manual tareeka bhi wahi hai: `shorts/sample_click_pen/` copy karo, `config.json`
 
 Scene ab "ultra" profile par render hoti hai — Pixar ke paas-paas wali polish, lekin GitHub ke CPU runner ke budget ke andar:
 
-- **32 TAA samples** default (workflow me 8/12/16/32/64 choose kar sakte ho; zyada samples = saaf image, zyada time)
+- **100 TAA samples** default (workflow me 8/12/16/32/64/100 choose kar sakte ho; zyada samples = saaf image, zyada time)
 - **Motion blur** (shutter 0.5) — movement soft aur filmic lagta hai, robotic nahi
 - **Depth of Field** — Beats 3–4 (macro mechanism shots) me f/2.0 focus cam/spring par, background soft blur; Beats 1–2 deep focus
 - **3-point lighting** — bada soft key light (soft shadows), cool blue rim light, warm fill
@@ -107,7 +120,7 @@ Scene ab "ultra" profile par render hoti hai — Pixar ke paas-paas wali polish,
 - **Public repo = free unlimited Actions minutes** (standard runners par). Isi liye repo public rakho; private repo me minutes limited hote hain.
 - **Edge-TTS kyun?** Original skill awaaz ke liye `mlx-audio` (Chatterbox) use karti hai jo **sirf Apple Mac** par chalta hai — GitHub ke Linux runner par nahi. `generate_edge_tts.py` free `edge-tts` se har beat alag banata hai, exact duration measure karta hai, aur `edge_beats.json` me asli cuts deta hai.
 - **Exact cuts kahan se aate hain?** `synthesize_voice.py` ka `--base-wav` mode cuts ko uniform split se andaza lagata hai — is liye `scene.py` animation ke liye **`edge_beats.json` ke exact cuts** use karta hai, aur `synthesize_voice.py` se sirf `main_frames` + outro SFX mix liya jaata hai. Outro ke dauraan CTA line awaaz me nahi aati (sirf SFX aata hai) — ye `--base-wav` mode ki limit hai.
-- **Blender pinned hai: 5.0.1** (official tarball, workflow me cache hota hai taaki har run me dobara download na ho). Scene me raytracing off hai (upar Ultra Quality section dekho) aur samples default 32 hain.
+- **Blender pinned hai: 5.0.1** (official tarball, workflow me cache hota hai taaki har run me dobara download na ho). Scene me raytracing off hai (upar Ultra Quality section dekho) aur samples default 100 hain.
 - **Compatibility note (outro script):** `scripts/render_subscribe_outro.py` original skill ka hai, bina badle rakha hai. Ye `scene.eevee.use_raytracing = True` set karta hai aur engine naam `BLENDER_EEVEE` use karta hai — Blender 5.0 me agar in properties ke naam/values alag hue to outro step fail ho sakta hai. Aisa ho to sirf usi script me chhota compatibility fix lagega; baaki pipeline (TTS, scene, mux) usse alag hai aur chalta rahega. Apni `scene.py` in dono cheezon ko try/except ke saath safely handle karti hai.
 - Final `.mp4` git me commit nahi hoti (`build/` gitignore me hai) — video hamesha Actions artifact se milegi, 14 din tak available.
 

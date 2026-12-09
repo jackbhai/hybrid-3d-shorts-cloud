@@ -19,9 +19,9 @@ Run (as the GitHub Actions workflow does):
         --meta    build/sample_click_pen/audio/sample_click_pen_beats.json \
         --hook    shorts/sample_click_pen/real_hook.png \
         --out     build/sample_click_pen/frames_main \
-        --samples 32 [--preview-only]
+        --samples 100 [--preview-only]
 
-Ultra quality profile (v2): 32 TAA samples, motion blur, macro depth of
+Ultra quality profile (v2): 100 TAA samples, motion blur, macro depth of
 field on Beats 3-4, 3-point soft lighting, clearcoat PBR materials,
 gradient world, Bezier-eased animation with spring overshoot, and a
 guarded Glare/Color-Balance compositor pass. EEVEE raytracing stays OFF
@@ -60,7 +60,7 @@ def parse_args():
     p.add_argument("--meta", default="", help="<name>_beats.json from synthesize_voice.py (main_frames)")
     p.add_argument("--hook", required=True, help="real_hook.png (1080x1920)")
     p.add_argument("--out", required=True, help="Output directory for frame_%04d.png")
-    p.add_argument("--samples", type=int, default=32, help="EEVEE TAA render samples (ultra default 32; CLI overrides)")
+    p.add_argument("--samples", type=int, default=100, help="EEVEE TAA render samples (ultra-high default 100; CLI overrides)")
     p.add_argument("--preview-only", action="store_true", help="Render only the 5 diagnostic previews")
     p.add_argument("--frame-start", type=int, default=None,
                    help="v3 parallel chunks: render only frames from this absolute frame number")
@@ -530,6 +530,11 @@ def build_scene(cfg, cuts, total_frames, hook_path, samples):
     scene.frame_start = 1
     scene.frame_end = total_frames
     scene.render.image_settings.file_format = "PNG"
+    # Low PNG compression = much faster frame saving on CPU runners, still lossless.
+    try:
+        scene.render.image_settings.compression = 15
+    except Exception:
+        pass
 
     # Color management: AgX + punchy look + a touch of exposure.
     try:

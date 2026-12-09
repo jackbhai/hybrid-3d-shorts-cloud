@@ -1,13 +1,16 @@
 name: Render Short (Cloud Blender)
 
-# 100% cloud rendering, v3: 12 PARALLEL runners.
+# 100% cloud rendering, v4: 13 PARALLEL runners x 2 Blender processes.
 #   prep         -> Edge-TTS narration + beats metadata + 5 previews,
-#                   and splits main_frames into 12 frame-range chunks.
-#   render-chunk -> 12 matrix jobs, each Blender-renders ONE chunk of frames
-#                   (frame_start..frame_end) at the same time.
-#   finish       -> merges all chunks, verifies every frame exists, renders
-#                   the 3D subscribe outro, muxes the final 1080x1920 MP4.
-# Total render time is roughly the old single-job time / 12.
+#                   and splits main_frames into 13 frame-range chunks.
+#   render-chunk -> 13 matrix jobs, each running TWO Blender processes in
+#                   parallel (half chunk each) = 26 render streams at once.
+#   outro        -> renders the 3D subscribe outro in PARALLEL with the
+#                   chunks (needs only prep), not at the end.
+#   finish       -> merges all chunks, verifies every frame exists, muxes
+#                   the 1080x1920 30fps MP4, then motion-interpolates it
+#                   to a smooth 60fps final deliverable (fps_boost input).
+# Total render time is roughly the old single-job time / 26.
 # Nothing runs on your phone except tapping "Run workflow" and downloading
 # the finished artifact.
 
@@ -22,7 +25,7 @@ on:
       samples:
         description: "EEVEE render samples (higher = cleaner, slower)"
         required: true
-        default: "32"
+        default: "100"
         type: choice
         options:
           - "8"
@@ -30,6 +33,12 @@ on:
           - "16"
           - "32"
           - "64"
+          - "100"
+      fps_boost:
+        description: "60fps motion interpolation on the final MP4 (smoother, no extra Blender time)"
+        required: false
+        default: true
+        type: boolean
   push:
     branches:
       - main
@@ -44,7 +53,9 @@ permissions:
 env:
   # Manual runs use the chosen project; push runs always use the sample.
   PROJECT: ${{ inputs.project || 'sample_click_pen' }}
-  SAMPLES: ${{ inputs.samples || '32' }}
+  SAMPLES: ${{ inputs.samples || '100' }}
+  # Push runs have no inputs -> default to boosted 60fps deliverable.
+  FPS_BOOST: ${{ inputs.fps_boost || 'true' }}
   BLENDER_VERSION: "5.0.1"
   BLENDER_DIR: /opt/blender
   BLENDER_TARBALL: blender-5.0.1-linux-x64.tar.xz
@@ -148,7 +159,7 @@ jobs:
             --samples "$SAMPLES" \
             --preview-only
 
-      - name: Compute 12-way chunk matrix from main_frames
+      - name: Compute 13-way chunk matrix from main_frames
         id: chunks
         run: |
           python3 - <<'PY'
@@ -157,7 +168,7 @@ jobs:
           name = "${{ steps.paths.outputs.name }}"
           meta = json.load(open(f"build/{project}/audio/{name}_beats.json"))
           total = int(meta["main_frames"])
-          n = min(12, total)
+          n = min(13, total)
           per = math.ceil(total / n)
           chunks, s = [], 1
           while s <= total:
@@ -189,7 +200,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 13
       matrix:
         include: ${{ fromJson(needs.prep.outputs.chunks) }}
     steps:
@@ -238,18 +249,48 @@ jobs:
           name: prep-${{ env.PROJECT }}
           path: build/${{ env.PROJECT }}
 
-      - name: Render my chunk of frames (Blender cutaway)
+      - name: Render my chunk of frames (2 parallel Blender processes)
+        # ubuntu-24.04 standard runner = 4 vCPU. Ek Blender process saare
+        # cores use nahi karta, isliye chunk ko 2 hisso me baant kar DO
+        # Blender processes EK SAATH chalate hain (same frames dir, alag
+        # frame ranges). Dono ke exit codes `wait` se pakde jate hain —
+        # koi ek fail ho to pura step fail.
         run: |
-          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
-            --python "shorts/$PROJECT/scene.py" -- \
-            --config "shorts/$PROJECT/config.json" \
-            --beats "build/$PROJECT/audio/edge_beats.json" \
-            --meta "build/$PROJECT/audio/${{ needs.prep.outputs.name }}_beats.json" \
-            --hook "shorts/$PROJECT/real_hook.png" \
-            --out "build/$PROJECT/frames_main" \
-            --samples "$SAMPLES" \
-            --frame-start "${{ matrix.start }}" \
-            --frame-end "${{ matrix.end }}"
+          START="${{ matrix.start }}"
+          END="${{ matrix.end }}"
+          COUNT=$(( END - START + 1 ))
+          HALF=$(( COUNT / 2 ))
+          MID=$(( START + HALF - 1 ))
+          render_range() {
+            xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+              --python "shorts/$PROJECT/scene.py" -- \
+              --config "shorts/$PROJECT/config.json" \
+              --beats "build/$PROJECT/audio/edge_beats.json" \
+              --meta "build/$PROJECT/audio/${{ needs.prep.outputs.name }}_beats.json" \
+              --hook "shorts/$PROJECT/real_hook.png" \
+              --out "build/$PROJECT/frames_main" \
+              --samples "$SAMPLES" \
+              --frame-start "$1" \
+              --frame-end "$2"
+          }
+          if [ "$COUNT" -le 1 ]; then
+            echo "Single-frame chunk $START-$END"
+            render_range "$START" "$END"
+          else
+            echo "Chunk $START-$END ($COUNT frames) -> parallel halves $START-$MID and $((MID + 1))-$END"
+            render_range "$START" "$MID" &
+            PID1=$!
+            render_range "$((MID + 1))" "$END" &
+            PID2=$!
+            FAIL=0
+            wait "$PID1" || FAIL=1
+            wait "$PID2" || FAIL=1
+            if [ "$FAIL" -ne 0 ]; then
+              echo "ERROR: one of the parallel Blender renders failed for chunk $START-$END." >&2
+              exit 1
+            fi
+          fi
+          echo "Chunk $START-$END rendered OK."
 
       - name: Upload chunk frames
         if: always()
@@ -260,10 +301,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # ----------------------------------------------------------------- finish
-  finish:
-    name: Finish (merge, outro, mux)
-    needs: render-chunk
+  # ------------------------------------------------------------------ outro
+  # Outro chunks ke SAATH parallel chalta hai (sirf prep chahiye) — finish
+  # job ko aakhir me outro render karne ka intezaar nahi karna padta.
+  outro:
+    name: Outro (3D subscribe, parallel)
+    needs: prep
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -306,15 +349,48 @@ jobs:
       - name: Verify Blender
         run: blender --version
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Python dependencies
+      - name: Render 3D subscribe outro
+        # Sirf repo config chahiye (brand jq se) — koi artifact download nahi.
+        # render_subscribe_outro.py frames <out-dir>/frames/ me likhta hai.
         run: |
-          python -m pip install --upgrade pip
-          pip install numpy soundfile edge-tts
+          BRAND="$(jq -r '.brand.name // "PRANSHU FILMS"' "shorts/$PROJECT/config.json")"
+          TAGLINE="$(jq -r '.brand.tagline // "3D SCIENCE"' "shorts/$PROJECT/config.json")"
+          CTA="$(jq -r '.brand.cta // "SUBSCRIBE NOW"' "shorts/$PROJECT/config.json")"
+          DONE="$(jq -r '.brand.done_label // "SUBSCRIBED"' "shorts/$PROJECT/config.json")"
+          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
+            --python scripts/render_subscribe_outro.py -- \
+            --out-dir "build/$PROJECT/frames_outro" \
+            --brand "$BRAND" \
+            --tagline "$TAGLINE" \
+            --cta "$CTA" \
+            --done-label "$DONE" \
+            --samples "$SAMPLES"
+
+      - name: Upload outro frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: outro-${{ env.PROJECT }}
+          path: build/${{ env.PROJECT }}/frames_outro
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ----------------------------------------------------------------- finish
+  finish:
+    name: Finish (merge, mux, 60fps)
+    needs: [render-chunk, outro]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg
 
       - name: Download prep artifact (audio + previews)
         uses: actions/download-artifact@v4
@@ -354,20 +430,11 @@ jobs:
           print("All frames verified OK.")
           PY
 
-      - name: Render 3D subscribe outro
-        run: |
-          BRAND="$(jq -r '.brand.name // "PRANSHU FILMS"' "shorts/$PROJECT/config.json")"
-          TAGLINE="$(jq -r '.brand.tagline // "3D SCIENCE"' "shorts/$PROJECT/config.json")"
-          CTA="$(jq -r '.brand.cta // "SUBSCRIBE NOW"' "shorts/$PROJECT/config.json")"
-          DONE="$(jq -r '.brand.done_label // "SUBSCRIBED"' "shorts/$PROJECT/config.json")"
-          xvfb-run --auto-servernum blender --background --python-exit-code 1 \
-            --python scripts/render_subscribe_outro.py -- \
-            --out-dir "build/$PROJECT/frames_outro" \
-            --brand "$BRAND" \
-            --tagline "$TAGLINE" \
-            --cta "$CTA" \
-            --done-label "$DONE" \
-            --samples "$SAMPLES"
+      - name: Download outro artifact (parallel job se ready)
+        uses: actions/download-artifact@v4
+        with:
+          name: outro-${{ env.PROJECT }}
+          path: build/${{ env.PROJECT }}
 
       - name: Mux final MP4
         # render_subscribe_outro.py writes its sequence into
@@ -380,12 +447,37 @@ jobs:
             "build/$PROJECT/audio/${NAME}_voice_with_outro.wav" \
             "build/$PROJECT/${NAME}_final.mp4"
 
+      - name: 60fps motion interpolation (FINAL deliverable)
+        if: env.FPS_BOOST == 'true'
+        # Render 30fps hi rehta hai (skill spec); ye step har 30fps frame ke
+        # beech motion-interpolated frame bana kar playback smooth karta hai.
+        # Blender ka koi extra time nahi lagta — sirf ffmpeg ke kuch minute.
+        run: |
+          NAME="$(jq -r '.name' "shorts/$PROJECT/config.json")"
+          ffmpeg -y -i "build/$PROJECT/${NAME}_final.mp4" \
+            -vf "minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1" \
+            -c:v libx264 -preset slow -crf 16 -c:a copy \
+            "build/$PROJECT/${NAME}_final_60fps.mp4"
+
+      - name: Job summary (60fps pehle — wahi asli deliverable hai)
+        if: always()
+        run: |
+          NAME="$(jq -r '.name' "shorts/$PROJECT/config.json")"
+          {
+            echo "## Finished Short — $PROJECT"
+            if [ "$FPS_BOOST" = "true" ]; then
+              echo "- **FINAL (60fps, ye download karo): ${NAME}_final_60fps.mp4**"
+            fi
+            echo "- 30fps render: ${NAME}_final.mp4"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload finished Short and previews
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: short-${{ env.PROJECT }}
           path: |
+            build/${{ env.PROJECT }}/*_final_60fps.mp4
             build/${{ env.PROJECT }}/*_final.mp4
             build/${{ env.PROJECT }}/frames_main/previews/*.png
             build/${{ env.PROJECT }}/audio/edge_beats.json
