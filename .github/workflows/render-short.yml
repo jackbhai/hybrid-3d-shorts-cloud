@@ -1,7 +1,13 @@
 name: Render Short (Cloud Blender)
 
-# 100% cloud rendering: Edge-TTS narration -> Blender 5.0.1 cutaway frames ->
-# 3D subscribe outro -> muxed 1080x1920 MP4, all on the GitHub runner.
+# 100% cloud rendering, v3: 12 PARALLEL runners.
+#   prep         -> Edge-TTS narration + beats metadata + 5 previews,
+#                   and splits main_frames into 12 frame-range chunks.
+#   render-chunk -> 12 matrix jobs, each Blender-renders ONE chunk of frames
+#                   (frame_start..frame_end) at the same time.
+#   finish       -> merges all chunks, verifies every frame exists, renders
+#                   the 3D subscribe outro, muxes the final 1080x1920 MP4.
+# Total render time is roughly the old single-job time / 12.
 # Nothing runs on your phone except tapping "Run workflow" and downloading
 # the finished artifact.
 
@@ -35,21 +41,25 @@ on:
 permissions:
   contents: read
 
+env:
+  # Manual runs use the chosen project; push runs always use the sample.
+  PROJECT: ${{ inputs.project || 'sample_click_pen' }}
+  SAMPLES: ${{ inputs.samples || '32' }}
+  BLENDER_VERSION: "5.0.1"
+  BLENDER_DIR: /opt/blender
+  BLENDER_TARBALL: blender-5.0.1-linux-x64.tar.xz
+  BLENDER_URL: https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz
+
 jobs:
-  render:
-    name: Render ${{ inputs.project || 'sample_click_pen' }}
+  # ------------------------------------------------------------------ prep
+  prep:
+    name: Prep (audio, previews, chunks)
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-
-    env:
-      # Manual runs use the chosen project; push runs always use the sample.
-      PROJECT: ${{ inputs.project || 'sample_click_pen' }}
-      SAMPLES: ${{ inputs.samples || '12' }}
-      BLENDER_VERSION: "5.0.1"
-      BLENDER_DIR: /opt/blender
-      BLENDER_TARBALL: blender-5.0.1-linux-x64.tar.xz
-      BLENDER_URL: https://download.blender.org/release/Blender5.0/blender-5.0.1-linux-x64.tar.xz
-
+    timeout-minutes: 30
+    outputs:
+      chunks: ${{ steps.chunks.outputs.chunks }}
+      main_frames: ${{ steps.chunks.outputs.main_frames }}
+      name: ${{ steps.paths.outputs.name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -106,7 +116,6 @@ jobs:
         run: |
           NAME="$(jq -r '.name' "shorts/$PROJECT/config.json")"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "build_dir=build/$PROJECT" >> "$GITHUB_OUTPUT"
           echo "Project: $PROJECT (name: $NAME, samples: $SAMPLES)"
 
       - name: Generate narration with Edge TTS (exact beat timings)
@@ -139,16 +148,211 @@ jobs:
             --samples "$SAMPLES" \
             --preview-only
 
-      - name: Render main frames (Blender cutaway)
+      - name: Compute 12-way chunk matrix from main_frames
+        id: chunks
+        run: |
+          python3 - <<'PY'
+          import json, math, os
+          project = os.environ["PROJECT"]
+          name = "${{ steps.paths.outputs.name }}"
+          meta = json.load(open(f"build/{project}/audio/{name}_beats.json"))
+          total = int(meta["main_frames"])
+          n = min(12, total)
+          per = math.ceil(total / n)
+          chunks, s = [], 1
+          while s <= total:
+              e = min(total, s + per - 1)
+              chunks.append({"start": s, "end": e})
+              s = e + 1
+          print(f"main_frames={total} -> {len(chunks)} chunks: {chunks}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"chunks={json.dumps(chunks)}\n")
+              fh.write(f"main_frames={total}\n")
+          PY
+
+      - name: Upload prep artifact (audio + previews)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prep-${{ env.PROJECT }}
+          path: |
+            build/${{ env.PROJECT }}/audio
+            build/${{ env.PROJECT }}/frames_main/previews
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ----------------------------------------------------------- render-chunk
+  render-chunk:
+    name: Render frames ${{ matrix.start }}-${{ matrix.end }}
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include: ${{ fromJson(needs.prep.outputs.chunks) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg
+
+      - name: Cache Blender tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Download and install Blender 5.0.1
+        run: |
+          mkdir -p ~/blender-cache
+          if [ ! -f ~/blender-cache/$BLENDER_TARBALL ]; then
+            echo "Downloading Blender $BLENDER_VERSION ..."
+            for url in "$BLENDER_URL" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://mirror.clarkson.edu/blender/release/Blender5.0/$BLENDER_TARBALL"; do
+              echo "Trying $url"
+              if curl -fL --retry 2 -o ~/blender-cache/$BLENDER_TARBALL "$url"; then break; fi
+            done
+            test -s ~/blender-cache/$BLENDER_TARBALL
+          else
+            echo "Using cached Blender tarball."
+          fi
+          sudo mkdir -p "$BLENDER_DIR"
+          sudo tar -xJf ~/blender-cache/$BLENDER_TARBALL -C "$BLENDER_DIR" --strip-components=1
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Verify Blender
+        run: blender --version
+
+      - name: Download prep artifact (beats + meta)
+        uses: actions/download-artifact@v4
+        with:
+          name: prep-${{ env.PROJECT }}
+          path: build/${{ env.PROJECT }}
+
+      - name: Render my chunk of frames (Blender cutaway)
         run: |
           xvfb-run --auto-servernum blender --background --python-exit-code 1 \
             --python "shorts/$PROJECT/scene.py" -- \
             --config "shorts/$PROJECT/config.json" \
             --beats "build/$PROJECT/audio/edge_beats.json" \
-            --meta "build/$PROJECT/audio/${{ steps.paths.outputs.name }}_beats.json" \
+            --meta "build/$PROJECT/audio/${{ needs.prep.outputs.name }}_beats.json" \
             --hook "shorts/$PROJECT/real_hook.png" \
             --out "build/$PROJECT/frames_main" \
-            --samples "$SAMPLES"
+            --samples "$SAMPLES" \
+            --frame-start "${{ matrix.start }}" \
+            --frame-end "${{ matrix.end }}"
+
+      - name: Upload chunk frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-chunk-${{ matrix.start }}-${{ matrix.end }}
+          path: build/${{ env.PROJECT }}/frames_main/frame_*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ----------------------------------------------------------------- finish
+  finish:
+    name: Finish (merge, outro, mux)
+    needs: render-chunk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libxkbcommon0 libxi6 libxxf86vm1 \
+            libxfixes3 libxrender1 libsm6 ffmpeg
+
+      - name: Cache Blender tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Download and install Blender 5.0.1
+        run: |
+          mkdir -p ~/blender-cache
+          if [ ! -f ~/blender-cache/$BLENDER_TARBALL ]; then
+            echo "Downloading Blender $BLENDER_VERSION ..."
+            for url in "$BLENDER_URL" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.0/$BLENDER_TARBALL" \
+              "https://mirror.clarkson.edu/blender/release/Blender5.0/$BLENDER_TARBALL"; do
+              echo "Trying $url"
+              if curl -fL --retry 2 -o ~/blender-cache/$BLENDER_TARBALL "$url"; then break; fi
+            done
+            test -s ~/blender-cache/$BLENDER_TARBALL
+          else
+            echo "Using cached Blender tarball."
+          fi
+          sudo mkdir -p "$BLENDER_DIR"
+          sudo tar -xJf ~/blender-cache/$BLENDER_TARBALL -C "$BLENDER_DIR" --strip-components=1
+          echo "$BLENDER_DIR" >> "$GITHUB_PATH"
+
+      - name: Verify Blender
+        run: blender --version
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy soundfile edge-tts
+
+      - name: Download prep artifact (audio + previews)
+        uses: actions/download-artifact@v4
+        with:
+          name: prep-${{ env.PROJECT }}
+          path: build/${{ env.PROJECT }}
+
+      - name: Download all frame chunks (merged)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          merge-multiple: true
+          path: build/${{ env.PROJECT }}/frames_main
+
+      - name: Verify every frame exists (1..main_frames)
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, sys
+          project = os.environ["PROJECT"]
+          name = json.load(open(f"shorts/{project}/config.json"))["name"]
+          meta = json.load(open(f"build/{project}/audio/{name}_beats.json"))
+          total = int(meta["main_frames"])
+          frames_dir = f"build/{project}/frames_main"
+          present = {int(os.path.basename(p)[6:10]) for p in glob.glob(f"{frames_dir}/frame_*.png")}
+          missing = [f for f in range(1, total + 1) if f not in present]
+          print(f"frames present: {len(present & set(range(1, total + 1)))}/{total}")
+          if missing:
+              ranges, s, prev = [], missing[0], missing[0]
+              for f in missing[1:]:
+                  if f == prev + 1:
+                      prev = f
+                  else:
+                      ranges.append((s, prev)); s = prev = f
+              ranges.append((s, prev))
+              print(f"MISSING FRAME RANGES: {ranges}", file=sys.stderr)
+              sys.exit(1)
+          print("All frames verified OK.")
+          PY
 
       - name: Render 3D subscribe outro
         run: |
@@ -169,11 +373,12 @@ jobs:
         # render_subscribe_outro.py writes its sequence into
         # <out-dir>/frames/frame_%04d.png, hence frames_outro/frames below.
         run: |
+          NAME="$(jq -r '.name' "shorts/$PROJECT/config.json")"
           bash scripts/mux_short.sh \
             "build/$PROJECT/frames_main" \
             "build/$PROJECT/frames_outro/frames" \
-            "build/$PROJECT/audio/${{ steps.paths.outputs.name }}_voice_with_outro.wav" \
-            "build/$PROJECT/${{ steps.paths.outputs.name }}_final.mp4"
+            "build/$PROJECT/audio/${NAME}_voice_with_outro.wav" \
+            "build/$PROJECT/${NAME}_final.mp4"
 
       - name: Upload finished Short and previews
         if: always()

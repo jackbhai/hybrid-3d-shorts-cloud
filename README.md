@@ -17,16 +17,25 @@ Tumhe kuch setup nahi karna. Flow bas itna hai:
 ## Cloud flow (sab automatic)
 
 ```
-config.json (beats)
-   │
+Job 1: prep (1 runner)
+   config.json (beats)
    ├─► generate_edge_tts.py ─► base_voice.wav (48kHz mono) + edge_beats.json (EXACT cuts)
    ├─► synthesize_voice.py --base-wav ─► voice_with_outro.wav + <name>_beats.json (main_frames)
-   ├─► Blender scene.py ─► 5 previews + main frames (cuts = edge_beats.json se, exact)
+   ├─► Blender scene.py ─► 5 previews
+   └─► main_frames ko 12 frame-range chunks me auto-split (matrix)
+
+Job 2: render-chunk (12 runners, EK SAATH parallel)
+   └─► har runner scene.py --frame-start/--frame-end se apna chunk render karta hai
+
+Job 3: finish (1 runner)
+   ├─► saare chunks merge + har frame (1..main_frames) verify
    ├─► render_subscribe_outro.py ─► outro frames (106)
    └─► mux_short.sh ─► <name>_final.mp4  (1080x1920, 30fps, yuv420p)
                               │
                               └─► Actions Artifact (14 din tak download ready)
 ```
+
+**v3 — 12 parallel runners:** main render ab ek runner par nahi, **12 runners par ek saath** hota hai — har runner kul frames ka 1/12 hissa banata hai, isliye render time lagbhag **12 guna kam** (÷12). Chunks `main_frames` se khud-ba-khud bante hain, kuch set nahi karna. GitHub Free plan par **20 jobs ek saath** chal sakte hain — 12 us limit ke andar hai, aur public repo me standard runners **free** hain.
 
 ## Repo structure
 

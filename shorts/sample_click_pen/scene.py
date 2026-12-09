@@ -62,6 +62,10 @@ def parse_args():
     p.add_argument("--out", required=True, help="Output directory for frame_%04d.png")
     p.add_argument("--samples", type=int, default=32, help="EEVEE TAA render samples (ultra default 32; CLI overrides)")
     p.add_argument("--preview-only", action="store_true", help="Render only the 5 diagnostic previews")
+    p.add_argument("--frame-start", type=int, default=None,
+                   help="v3 parallel chunks: render only frames from this absolute frame number")
+    p.add_argument("--frame-end", type=int, default=None,
+                   help="v3 parallel chunks: render only frames up to this absolute frame number")
     return p.parse_args(argv)
 
 
@@ -888,9 +892,22 @@ def main():
             print(f"Preview rendered: {filename} @ frame {frame}")
         return
 
+    # v3: optional chunk range — Blender's animation render respects
+    # scene.frame_start/frame_end and output files keep their ABSOLUTE frame
+    # numbers (filepath "frame_" -> frame_0001.png ... frame_0959.png), so 12
+    # parallel runners can each render a slice and the frames merge cleanly.
+    if args.frame_start is not None or args.frame_end is not None:
+        start = max(1, args.frame_start if args.frame_start is not None else 1)
+        end = min(total_frames, args.frame_end if args.frame_end is not None else total_frames)
+        if start > end:
+            raise ValueError(f"Invalid chunk range: start {start} > end {end} (total {total_frames})")
+        scene.frame_start = start
+        scene.frame_end = end
+        print(f"Chunk mode: rendering frames {start}..{end} of {total_frames}")
+
     scene.render.filepath = os.path.join(args.out, "frame_")
     bpy.ops.render.render(animation=True)
-    print(f"Rendered {total_frames} main frames into: {args.out}")
+    print(f"Rendered main frames into: {args.out} (scene total: {total_frames})")
 
 
 if __name__ == "__main__":
